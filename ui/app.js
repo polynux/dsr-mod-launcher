@@ -592,7 +592,8 @@ function renderDllList() {
             type: "checkbox",
             role: "switch",
             checked: file.active,
-            dataset: { dll: file.path },
+            // The path changes when the file moves; the name doesn't.
+            dataset: { dll: file.name },
             "aria-label": `${file.name} active`,
             onchange: (event) => toggleDll(file.path, event.target.checked),
           }),
@@ -736,7 +737,7 @@ async function toggleDll(path, active) {
 }
 
 async function withBusy(task) {
-  if (state.busy) return;
+  if (state.busy || state.launching) return;
   state.busy = true;
   render();
   try {
@@ -894,18 +895,19 @@ async function writeConfig() {
 
 async function launchGame() {
   if (state.launching || state.running || state.busy || !state.settings) return;
-  // Ctrl+Enter can arrive before the debounced save; validate the current form.
-  if (saveTimer && !(await saveNow())) return;
-  const errors = state.validation?.errors || [];
-  if (errors.length) {
-    toast(errors[0], true);
-    return;
-  }
-
+  // Claimed before any await so a second Ctrl+Enter can't start another launch.
   state.launching = true;
-  state.lastExit = null;
   renderHearth();
   try {
+    // Ctrl+Enter can arrive before the debounced save; validate the current form.
+    if (saveTimer && !(await saveNow())) return;
+    const errors = state.validation?.errors || [];
+    if (errors.length) {
+      toast(errors[0], true);
+      return;
+    }
+
+    state.lastExit = null;
     const result = await invoke("launch_game", { settings: readForm() });
     // The exit event can beat this reply for a process that dies at once.
     const exited = (pid) => state.lastExit?.pid === pid;

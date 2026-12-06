@@ -333,37 +333,11 @@ pub fn spawn(
         .try_clone()
         .map_err(|error| format!("Could not duplicate the log handle: {error}"))?;
 
-    let mut process = host::command(&plan.program);
+    let mut process = command_for(&plan, settings.runtime);
     process
-        .args(&plan.args)
-        .current_dir(&plan.cwd)
-        .envs(plan.env.iter().map(|(key, value)| (key, value)))
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(log));
-
-    // Variables Bonfire manages: inherited copies must not leak in when the
-    // plan leaves them out (for example Steam* with Steam integration off).
-    for key in [
-        "WINEDLLOVERRIDES",
-        "SteamAppId",
-        "SteamGameId",
-        "SteamClientLaunch",
-        "SteamEnv",
-    ] {
-        if !plan.env.iter().any(|(name, _)| name == key) {
-            process.env_remove(key);
-        }
-    }
-    match settings.runtime {
-        RuntimeKind::Proton => {
-            process.env_remove("WINEPREFIX");
-        }
-        RuntimeKind::Wine => {
-            process.env_remove("STEAM_COMPAT_DATA_PATH");
-            process.env_remove("STEAM_COMPAT_CLIENT_INSTALL_PATH");
-        }
-    }
 
     let mut child = process.spawn().map_err(|error| {
         format!(
@@ -389,6 +363,43 @@ pub fn spawn(
         log_path: log_path.to_string_lossy().into_owned(),
         command,
     })
+}
+
+/// The command for `plan`: its program, arguments, folder and environment, with
+/// inherited copies of the variables Bonfire manages removed when the plan leaves
+/// them out (for example `Steam*` with Steam integration off).
+fn command_for(plan: &LaunchPlan, runtime: RuntimeKind) -> std::process::Command {
+    let mut process = host::command(&plan.program);
+    process
+        .args(&plan.args)
+        .current_dir(&plan.cwd)
+        .envs(plan.env.iter().map(|(key, value)| (key, value)));
+
+    let managed: &[&str] = match runtime {
+        RuntimeKind::Proton => &[
+            "WINEDLLOVERRIDES",
+            "SteamAppId",
+            "SteamGameId",
+            "SteamClientLaunch",
+            "SteamEnv",
+            "WINEPREFIX",
+        ],
+        RuntimeKind::Wine => &[
+            "WINEDLLOVERRIDES",
+            "SteamAppId",
+            "SteamGameId",
+            "SteamClientLaunch",
+            "SteamEnv",
+            "STEAM_COMPAT_DATA_PATH",
+            "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+        ],
+    };
+    for key in managed {
+        if !plan.env.iter().any(|(name, _)| name == key) {
+            process.env_remove(key);
+        }
+    }
+    process
 }
 
 /// Delete the oldest `launch-*.log` files so at most `keep` remain.
@@ -1008,6 +1019,41 @@ mod tests {
         assert_eq!(code, Some(0));
         let log = fs::read_to_string(&result.log_path).unwrap();
         assert!(log.contains("exited with code 0"), "{log}");
+    }
+
+    #[test]
+    fn removes_inherited_variables_the_plan_leaves_out() {
+        let (_temp, mut settings) = fixture();
+        settings.steam_root.clear();
+        settings.steam_integration = false;
+        let plan = plan(&settings).unwrap();
+
+        let command = command_for(&plan, RuntimeKind::Proton);
+        let envs: Vec<(String, Option<String>)> = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for removed in [
+            "SteamAppId",
+            "SteamGameId",
+            "SteamClientLaunch",
+            "SteamEnv",
+            "WINEPREFIX",
+        ] {
+            assert!(
+                envs.contains(&(removed.to_string(), None)),
+                "{removed}: {envs:?}"
+            );
+        }
+        assert!(envs.contains(&(
+            "WINEDLLOVERRIDES".to_string(),
+            Some("dinput8=n,b".to_string())
+        )));
     }
 
     #[test]
