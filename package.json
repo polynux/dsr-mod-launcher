@@ -1,0 +1,14 @@
+{
+  "name": "bonfire",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Dark Souls: Remastered mod launcher for Linux",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "NO_STRIP=true tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0"
+  }
+}

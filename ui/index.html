@@ -1,0 +1,378 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Bonfire</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <svg class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="mark" viewBox="0 0 240 340">
+      <path class="mark-blade" d="M120 8 L132 32 L132 252 L120 276 L108 252 L108 32 Z"/>
+      <rect class="mark-guard" x="84" y="252" width="72" height="12" rx="5"/>
+      <rect class="mark-blade" x="113" y="264" width="14" height="52" rx="6"/>
+      <circle class="mark-guard" cx="120" cy="322" r="10"/>
+      <path class="mark-flame" d="M120 70 C148 112 186 130 186 186 C186 238 156 274 120 274 C84 274 54 238 54 186 C54 150 74 130 94 102 C98 130 108 142 120 146 C128 118 122 92 120 70 Z"/>
+      <path class="mark-core" d="M120 128 C136 152 154 162 154 192 C154 222 138 240 120 240 C102 240 86 222 86 192 C86 172 98 160 108 146 C111 162 115 172 120 174 C124 158 122 142 120 128 Z"/>
+    </symbol>
+  </svg>
+
+  <header class="topbar">
+    <div class="brand">
+      <svg class="brand-mark" aria-hidden="true"><use href="#mark"/></svg>
+      <span class="wordmark">Bonfire</span>
+    </div>
+    <div class="tabs" role="tablist" aria-label="Views">
+      <button type="button" role="tab" id="tabPlay" aria-controls="viewPlay" aria-selected="true">Play</button>
+      <button type="button" role="tab" id="tabSetup" aria-controls="viewSetup" aria-selected="false" tabindex="-1">
+        Setup <span id="setupBadge" class="tab-badge" hidden></span>
+      </button>
+    </div>
+    <p id="saveState" class="save-state" role="status">Loading settings…</p>
+  </header>
+
+  <main>
+    <!-- Play -->
+    <div id="viewPlay" class="view view-play" role="tabpanel" aria-labelledby="tabPlay" tabindex="-1">
+      <section id="hearth" class="hearth" data-heat="cold" aria-labelledby="hearthState">
+        <div class="fire" aria-hidden="true">
+          <svg class="fire-mark"><use href="#mark"/></svg>
+        </div>
+        <h1 id="hearthState" class="hearth-state">Loading…</h1>
+        <p id="hearthNote" class="hearth-note"></p>
+
+        <dl id="loadout" class="loadout"></dl>
+
+        <button id="launchButton" class="launch" type="button" disabled aria-describedby="launchShortcut">
+          <span id="launchLabel">Launch</span>
+          <kbd id="launchShortcut">Ctrl+Enter</kbd>
+        </button>
+
+        <div id="issues" class="issues" aria-live="polite"></div>
+
+        <div id="session" class="session" hidden>
+          <p id="sessionText"></p>
+          <button id="openLog" type="button" class="btn btn-quiet">Open log</button>
+        </div>
+      </section>
+
+      <section class="panel mods-panel" aria-labelledby="modsTitle">
+        <div class="panel-head">
+          <div>
+            <h2 id="modsTitle">Mods</h2>
+            <p id="modCount" class="panel-sub"></p>
+          </div>
+          <div class="panel-actions">
+            <button id="installModZip" type="button" class="btn">Install ZIP…</button>
+            <button id="refreshMods" type="button" class="btn btn-quiet">Refresh</button>
+            <button id="openModsFolder" type="button" class="btn btn-quiet">Open folder</button>
+          </div>
+        </div>
+
+        <p id="engineOffNote" class="note" hidden>
+          Mod Engine is off, so these mods won't load.
+          <button id="turnOnEngine" type="button" class="btn btn-link">Turn on Mod Engine</button>
+        </p>
+        <p id="modStatus" class="inline-status" role="status"></p>
+
+        <ul id="modList" class="mod-list" aria-labelledby="modsTitle"></ul>
+
+        <h3 class="sub-head" id="dllTitle">DLL mods</h3>
+        <p class="help">Active DLLs sit in <code>dllMods/</code> and load with Mod Engine. Inactive ones are moved to <code>InactiveDLLs/</code>.</p>
+        <ul id="dllList" class="dll-list" aria-labelledby="dllTitle"></ul>
+      </section>
+    </div>
+
+    <!-- Setup -->
+    <div id="viewSetup" class="view view-setup" role="tabpanel" aria-labelledby="tabSetup" tabindex="-1" hidden>
+      <nav class="setup-nav" aria-label="Setup sections">
+        <a href="#setGame">Game</a>
+        <a href="#setRuntime">Runtime</a>
+        <a href="#setEngine">Mod Engine</a>
+        <a href="#setGamescope">Gamescope</a>
+        <a href="#setAdvanced">Advanced</a>
+      </nav>
+
+      <div class="setup-body">
+        <section id="setGame" class="setup-section" aria-labelledby="setGameTitle">
+          <div class="section-head">
+            <h2 id="setGameTitle">Game</h2>
+            <button id="detectButton" type="button" class="btn">Detect installs</button>
+          </div>
+          <p class="help">Detection reads your Steam libraries for Dark Souls: Remastered, Proton and Wine. Any folder works if you set it by hand.</p>
+
+          <div class="field">
+            <label for="gameDir">Game folder</label>
+            <div class="input-row">
+              <input id="gameDir" type="text" spellcheck="false" autocomplete="off" placeholder="~/.local/share/Steam/steamapps/common/DARK SOULS REMASTERED" aria-describedby="gameDirStatus">
+              <button type="button" class="btn" data-pick="gameDir" data-kind="folder">Browse…</button>
+            </div>
+            <p id="gameDirStatus" class="field-status"></p>
+          </div>
+
+          <div class="field">
+            <label for="gameExe">Game executable</label>
+            <div class="input-row">
+              <input id="gameExe" type="text" spellcheck="false" autocomplete="off" placeholder="DarkSoulsRemastered.exe" aria-describedby="gameExeHelp">
+              <button type="button" class="btn" data-pick="gameExe" data-kind="file">Browse…</button>
+            </div>
+            <p id="gameExeHelp" class="help">Relative to the game folder, or an absolute path.</p>
+          </div>
+        </section>
+
+        <section id="setRuntime" class="setup-section" aria-labelledby="setRuntimeTitle">
+          <div class="section-head">
+            <h2 id="setRuntimeTitle">Runtime</h2>
+          </div>
+
+          <fieldset class="segmented">
+            <legend>Run the game with</legend>
+            <label><input type="radio" name="runtime" value="proton"><span>Proton</span></label>
+            <label><input type="radio" name="runtime" value="wine"><span>Wine</span></label>
+          </fieldset>
+
+          <div class="field">
+            <label for="runtimeSelect">Detected installs</label>
+            <select id="runtimeSelect">
+              <option value="">Detecting…</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="protonPath" id="runtimePathLabel">Proton script or folder</label>
+            <div class="input-row">
+              <input id="protonPath" type="text" spellcheck="false" autocomplete="off" placeholder="~/.local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton" aria-describedby="runtimePathHelp">
+              <button type="button" class="btn" data-pick="protonPath" data-kind="file">Browse…</button>
+            </div>
+            <p id="runtimePathHelp" class="help">The <code>proton</code> script inside a Proton install, or the install folder itself.</p>
+          </div>
+
+          <div id="protonFields">
+            <div class="field">
+              <label for="compatData">Proton prefix folder</label>
+              <div class="input-row">
+                <input id="compatData" type="text" spellcheck="false" autocomplete="off" placeholder="~/.local/share/Steam/steamapps/compatdata/570940" aria-describedby="compatDataHelp">
+                <button type="button" class="btn" data-pick="compatData" data-kind="folder">Browse…</button>
+              </div>
+              <p id="compatDataHelp" class="help">Passed as <code>STEAM_COMPAT_DATA_PATH</code>. Pick the <code>570940</code> folder, not its <code>pfx</code> child. Proton creates the prefix on first launch.</p>
+            </div>
+
+            <div class="field">
+              <label class="switch">
+                <input id="steamIntegration" type="checkbox" role="switch" aria-describedby="steamHelp">
+                <span class="switch-track" aria-hidden="true"></span>
+                <span>Steam integration</span>
+              </label>
+              <p id="steamHelp" class="help">Sets the Steamworks variables so saves, achievements and online play work. Steam must be running. Turn it off for copies without Steam; Proton still launches.</p>
+            </div>
+
+            <div id="steamFields" class="nested">
+              <div class="field">
+                <label for="steamRoot">Steam folder</label>
+                <div class="input-row">
+                  <input id="steamRoot" type="text" spellcheck="false" autocomplete="off" placeholder="~/.local/share/Steam">
+                  <button type="button" class="btn" data-pick="steamRoot" data-kind="folder">Browse…</button>
+                </div>
+              </div>
+              <div class="field field-narrow">
+                <label for="steamAppId">Steam app ID</label>
+                <input id="steamAppId" type="text" inputmode="numeric" spellcheck="false" autocomplete="off" placeholder="570940">
+              </div>
+            </div>
+          </div>
+
+          <div id="wineFields" class="field">
+            <label for="winePrefix">Wine prefix folder</label>
+            <div class="input-row">
+              <input id="winePrefix" type="text" spellcheck="false" autocomplete="off" placeholder="~/.local/share/bonfire/wineprefix" aria-describedby="winePrefixHelp">
+              <button type="button" class="btn" data-pick="winePrefix" data-kind="folder">Browse…</button>
+            </div>
+            <p id="winePrefixHelp" class="help">Passed as <code>WINEPREFIX</code>. Wine creates it on first launch.</p>
+          </div>
+        </section>
+
+        <section id="setEngine" class="setup-section" aria-labelledby="setEngineTitle">
+          <div class="section-head">
+            <h2 id="setEngineTitle">Mod Engine</h2>
+          </div>
+
+          <div class="field">
+            <label class="switch">
+              <input id="useModEngine" type="checkbox" role="switch" aria-describedby="engineHelp">
+              <span class="switch-track" aria-hidden="true"></span>
+              <span>Load Simplified ModEngine 2</span>
+            </label>
+            <p id="engineHelp" class="help">Adds the <code>dinput8=n,b</code> DLL override and rewrites <code>modengine.toml</code> before each launch.</p>
+          </div>
+
+          <p id="engineStatus" class="field-status"></p>
+
+          <div class="install-box">
+            <h3 class="sub-head">Install or update</h3>
+            <ol class="steps">
+              <li>
+                Download Simplified ModEngine 2 from Nexus Mods.
+                <button id="openNexus" type="button" class="btn btn-link">Open the Nexus page</button>
+              </li>
+              <li>Choose the downloaded ZIP. Bonfire extracts it into the game folder and leaves <code>mods/</code> and your config alone.</li>
+            </ol>
+            <label class="check">
+              <input id="modengineOverwrite" type="checkbox">
+              <span>Replace existing engine files (for updates)</span>
+            </label>
+            <div class="button-row">
+              <button id="installModEngine" type="button" class="btn btn-primary">Choose ZIP and install…</button>
+            </div>
+            <p id="modengineInstallStatus" class="inline-status" role="status"></p>
+          </div>
+
+          <div class="field">
+            <label for="modengineConfig">Config file</label>
+            <div class="input-row">
+              <input id="modengineConfig" type="text" spellcheck="false" autocomplete="off" placeholder="modengine.toml" aria-describedby="configHelp">
+              <button id="writeConfig" type="button" class="btn">Write now</button>
+            </div>
+            <p id="configHelp" class="help">Relative to the game folder. Bonfire owns this file and rewrites it from the Mods list.</p>
+            <p id="configStatus" class="inline-status" role="status"></p>
+          </div>
+        </section>
+
+        <section id="setGamescope" class="setup-section" aria-labelledby="setGamescopeTitle">
+          <div class="section-head">
+            <h2 id="setGamescopeTitle">Gamescope</h2>
+          </div>
+
+          <div class="field">
+            <label class="switch">
+              <input id="useGamescope" type="checkbox" role="switch" aria-describedby="gamescopeHelp">
+              <span class="switch-track" aria-hidden="true"></span>
+              <span>Run inside gamescope</span>
+            </label>
+            <p id="gamescopeHelp" class="help">Wraps Proton or Wine in Valve's compositor for scaling, frame limiting and mouse capture.</p>
+          </div>
+
+          <div id="gamescopeFields" class="nested">
+            <div class="field">
+              <label for="gamescopePath">Gamescope binary</label>
+              <div class="input-row">
+                <input id="gamescopePath" type="text" spellcheck="false" autocomplete="off" placeholder="gamescope" aria-describedby="gamescopeStatus">
+                <button type="button" class="btn" data-pick="gamescopePath" data-kind="file">Browse…</button>
+              </div>
+              <p id="gamescopeStatus" class="field-status"></p>
+            </div>
+
+            <div class="field-grid">
+              <fieldset class="field">
+                <legend>Output size <span class="flag">-W -H</span></legend>
+                <div class="pair">
+                  <input id="gamescopeOutputWidth" type="number" min="0" max="16384" step="1" placeholder="Width" aria-label="Output width">
+                  <span aria-hidden="true">×</span>
+                  <input id="gamescopeOutputHeight" type="number" min="0" max="16384" step="1" placeholder="Height" aria-label="Output height">
+                </div>
+              </fieldset>
+              <fieldset class="field">
+                <legend>Game size <span class="flag">-w -h</span></legend>
+                <div class="pair">
+                  <input id="gamescopeGameWidth" type="number" min="0" max="16384" step="1" placeholder="Width" aria-label="Game width">
+                  <span aria-hidden="true">×</span>
+                  <input id="gamescopeGameHeight" type="number" min="0" max="16384" step="1" placeholder="Height" aria-label="Game height">
+                </div>
+              </fieldset>
+              <div class="field">
+                <label for="gamescopeFps">Frame cap <span class="flag">-r</span></label>
+                <input id="gamescopeFps" type="number" min="0" max="1000" step="1" placeholder="Off">
+              </div>
+            </div>
+            <p class="help">Leave both sizes empty for gamescope's defaults. Set both width and height, or neither.</p>
+
+            <fieldset class="segmented">
+              <legend>Window</legend>
+              <label><input type="radio" name="gamescopeScreen" value="windowed"><span>Windowed</span></label>
+              <label><input type="radio" name="gamescopeScreen" value="borderless"><span>Borderless</span></label>
+              <label><input type="radio" name="gamescopeScreen" value="fullscreen"><span>Fullscreen</span></label>
+            </fieldset>
+
+            <div class="checks">
+              <label class="check">
+                <input id="gamescopeGrabMouse" type="checkbox">
+                <span>Keep the mouse inside the game <span class="flag">--force-grab-cursor</span></span>
+              </label>
+              <label class="check">
+                <input id="gamescopeGrabKeyboard" type="checkbox">
+                <span>Grab the keyboard <span class="flag">-g</span></span>
+              </label>
+            </div>
+
+            <div class="field">
+              <label for="gamescopeExtraArgs">Extra gamescope arguments</label>
+              <input id="gamescopeExtraArgs" type="text" spellcheck="false" autocomplete="off" placeholder="--adaptive-sync --scaler fit" aria-describedby="gamescopeExtraHelp">
+              <p id="gamescopeExtraHelp" class="help">Added before the <code>--</code> separator.</p>
+            </div>
+          </div>
+        </section>
+
+        <section id="setAdvanced" class="setup-section" aria-labelledby="setAdvancedTitle">
+          <div class="section-head">
+            <h2 id="setAdvancedTitle">Advanced</h2>
+          </div>
+
+          <fieldset class="segmented">
+            <legend>Launch</legend>
+            <label><input type="radio" name="launchTarget" value="game"><span>Game executable</span></label>
+            <label><input type="radio" name="launchTarget" value="bootstrap"><span>Custom loader</span></label>
+          </fieldset>
+
+          <div id="bootstrapField" class="field">
+            <label for="bootstrapExe">Loader executable</label>
+            <div class="input-row">
+              <input id="bootstrapExe" type="text" spellcheck="false" autocomplete="off" placeholder="modengine2_launcher.exe" aria-describedby="bootstrapHelp">
+              <button type="button" class="btn" data-pick="bootstrapExe" data-kind="file">Browse…</button>
+            </div>
+            <p id="bootstrapHelp" class="help">For Mod Engine forks that ship their own launcher. It runs from its own folder.</p>
+          </div>
+
+          <div class="field">
+            <label for="gameArgs">Arguments</label>
+            <input id="gameArgs" type="text" spellcheck="false" autocomplete="off" placeholder="None" aria-describedby="argsHelp">
+            <p id="argsHelp" class="help">Passed to the executable as-is, with shell-style quoting. No <code>%command%</code>.</p>
+          </div>
+
+          <div class="field">
+            <label for="dllOverrides">DLL overrides</label>
+            <input id="dllOverrides" type="text" spellcheck="false" autocomplete="off" placeholder="winmm=n,b" aria-describedby="overridesHelp">
+            <p id="overridesHelp" class="help">Semicolon separated, passed as <code>WINEDLLOVERRIDES</code>. In effect: <code id="effectiveOverride">none</code></p>
+          </div>
+
+          <div class="code-block">
+            <div class="code-head">
+              <h3 class="sub-head" id="commandTitle">Launch command</h3>
+              <button id="copyCommand" type="button" class="btn btn-quiet">Copy</button>
+            </div>
+            <pre id="commandPreview" aria-labelledby="commandTitle">Fill in the setup to see the command.</pre>
+          </div>
+
+          <div class="code-block">
+            <div class="code-head">
+              <h3 class="sub-head" id="steamOptionsTitle">Steam launch options</h3>
+              <button id="copySteam" type="button" class="btn btn-quiet">Copy</button>
+            </div>
+            <p class="help">To launch from Steam instead, paste this into the game's Properties, Launch Options. Bonfire never edits Steam.</p>
+            <pre id="steamOptions" aria-labelledby="steamOptionsTitle">%command%</pre>
+          </div>
+
+          <div class="button-row">
+            <button id="openLogsFolder" type="button" class="btn">Open logs folder</button>
+            <button id="openGameFolder" type="button" class="btn">Open game folder</button>
+          </div>
+          <p class="help">Back up your saves before switching mods, and play offline while modded.</p>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
