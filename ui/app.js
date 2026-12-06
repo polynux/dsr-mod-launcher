@@ -272,6 +272,7 @@ function scheduleSave() {
 function saveNow() {
   if (!state.settings) return Promise.resolve(null);
   clearTimeout(saveTimer);
+  saveTimer = null;
   const sequence = ++saveSequence;
   const payload = readForm();
   setSaveState("Saving…");
@@ -333,8 +334,10 @@ function renderVisibility() {
 }
 
 function fixFor(message) {
+  // Ignore the path that follows "...: /home/...", so a folder name can't pick the fix.
+  const text = String(message).split(/: [~/]/)[0];
   for (const [pattern, field, label] of FIXES) {
-    if (!pattern.test(message)) continue;
+    if (!pattern.test(text)) continue;
     if (field === "launchTarget") {
       return { field: checked("launchTarget", "game") === "bootstrap" ? "bootstrapExe" : "gameExe", label };
     }
@@ -430,7 +433,8 @@ function renderHearth() {
   );
 
   const button = $("launchButton");
-  button.disabled = !settings || state.launching || Boolean(state.running) || errors.length > 0;
+  button.disabled =
+    !settings || state.launching || state.busy || Boolean(state.running) || errors.length > 0;
   $("launchLabel").textContent = state.running ? "Running" : state.launching ? "Launching…" : "Launch";
   button.classList.toggle("is-busy", state.launching);
 
@@ -493,7 +497,25 @@ function renderSession() {
   }
 }
 
+/** Re-render a list, then put focus back on the control with the same key. */
+function keepFocus(list, attribute, renderList) {
+  const focused = document.activeElement;
+  const key = list.contains(focused) ? focused.getAttribute(attribute) : null;
+  renderList();
+  if (key === null) return;
+  const match = [...list.querySelectorAll(`[${attribute}]`)].find((node) => node.getAttribute(attribute) === key);
+  match?.focus();
+}
+
 function renderMods() {
+  keepFocus($("modList"), "data-mod", renderModList);
+}
+
+function renderDlls() {
+  keepFocus($("dllList"), "data-dll", renderDllList);
+}
+
+function renderModList() {
   const settings = state.settings;
   const list = $("modList");
   const hasGame = Boolean(settings?.gameDir);
@@ -547,7 +569,7 @@ function renderMods() {
   );
 }
 
-function renderDlls() {
+function renderDllList() {
   const list = $("dllList");
   const all = [
     ...(state.dllMods.active || []).map((file) => ({ ...file, active: true })),
@@ -570,6 +592,7 @@ function renderDlls() {
             type: "checkbox",
             role: "switch",
             checked: file.active,
+            dataset: { dll: file.path },
             "aria-label": `${file.name} active`,
             onchange: (event) => toggleDll(file.path, event.target.checked),
           }),
@@ -699,7 +722,10 @@ async function toggleMod(path, on) {
 
 async function toggleDll(path, active) {
   try {
-    await saveNow();
+    if (!(await saveNow())) {
+      renderDlls();
+      return;
+    }
     const workspace = await invoke("set_dll_active", { path, active });
     applyWorkspace(workspace);
     setStatus("modStatus", `${basename(path)} ${active ? "moved to dllMods/" : "moved to InactiveDLLs/"}.`, "ok");
@@ -867,7 +893,9 @@ async function writeConfig() {
 }
 
 async function launchGame() {
-  if (state.launching || state.running || !state.settings) return;
+  if (state.launching || state.running || state.busy || !state.settings) return;
+  // Ctrl+Enter can arrive before the debounced save; validate the current form.
+  if (saveTimer && !(await saveNow())) return;
   const errors = state.validation?.errors || [];
   if (errors.length) {
     toast(errors[0], true);
@@ -995,7 +1023,8 @@ function bindEvents() {
     setStatus("modStatus", "");
     if (await saveNow()) setStatus("modStatus", "Mod list refreshed.", "ok");
   });
-  $("openModsFolder").addEventListener("click", () => {
+  $("openModsFolder").addEventListener("click", async () => {
+    if (saveTimer && !(await saveNow())) return;
     const game = value("gameDir").replace(/\/+$/, "");
     openPath(state.mods.length ? `${game}/mods` : game);
   });
@@ -1005,7 +1034,10 @@ function bindEvents() {
   });
   $("openLog").addEventListener("click", (event) => openPath(event.currentTarget.dataset.path));
   $("openLogsFolder").addEventListener("click", () => openPath(state.logDir));
-  $("openGameFolder").addEventListener("click", () => openPath(value("gameDir")));
+  $("openGameFolder").addEventListener("click", async () => {
+    if (saveTimer && !(await saveNow())) return;
+    openPath(value("gameDir"));
+  });
   $("writeConfig").addEventListener("click", writeConfig);
   $("installModEngine").addEventListener("click", installModEngine);
   $("openNexus").addEventListener("click", openNexusPage);

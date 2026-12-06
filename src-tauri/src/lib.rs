@@ -93,11 +93,13 @@ fn current_settings(state: &AppState) -> Result<Settings, String> {
 
 /// Persist `settings` and make them the in-memory state.
 fn commit_settings(state: &AppState, settings: &Settings) -> Result<(), String> {
-    settings.save(&state.config_dir)?;
-    *state
+    // Held across the write so two commits never share settings.json.tmp.
+    let mut current = state
         .settings
         .lock()
-        .map_err(|_| STATE_UNAVAILABLE.to_string())? = settings.clone();
+        .map_err(|_| STATE_UNAVAILABLE.to_string())?;
+    settings.save(&state.config_dir)?;
+    *current = settings.clone();
     Ok(())
 }
 
@@ -310,17 +312,12 @@ fn open_url(url: String) -> Result<(), String> {
 /// Files Bonfire may hand to the desktop: logs and text configs, never executables.
 const OPENABLE_EXTENSIONS: [&str; 5] = ["log", "toml", "txt", "md", "ini"];
 
-/// Open a folder or a log/config file inside the game folder or Bonfire's config folder.
-#[tauri::command]
-fn open_path(state: tauri::State<AppState>, path: String) -> Result<(), String> {
-    let settings = current_settings(&state)?;
-    let target = fs::canonicalize(expand_tilde(&path))
+/// Resolve `path` and check it may be opened: it must sit inside one of `roots`
+/// (after resolving symlinks) and be a folder or a log/text file.
+fn openable_path(roots: &[PathBuf], path: &str) -> Result<PathBuf, String> {
+    let target = fs::canonicalize(expand_tilde(path))
         .map_err(|error| format!("{path} is not accessible: {error}"))?;
 
-    let mut roots = vec![state.config_dir.clone()];
-    if !settings.game_dir.trim().is_empty() {
-        roots.push(expand_tilde(&settings.game_dir));
-    }
     let allowed = roots
         .iter()
         .filter_map(|root| fs::canonicalize(root).ok())
@@ -344,6 +341,18 @@ fn open_path(state: tauri::State<AppState>, path: String) -> Result<(), String> 
     if !openable {
         return Err("Only folders, logs and text configs can be opened from Bonfire.".to_string());
     }
+    Ok(target)
+}
+
+/// Open a folder or a log/config file inside the game folder or Bonfire's config folder.
+#[tauri::command]
+fn open_path(state: tauri::State<AppState>, path: String) -> Result<(), String> {
+    let settings = current_settings(&state)?;
+    let mut roots = vec![state.config_dir.clone()];
+    if !settings.game_dir.trim().is_empty() {
+        roots.push(expand_tilde(&settings.game_dir));
+    }
+    let target = openable_path(&roots, &path)?;
 
     if xdg_open(&target.to_string_lossy()) {
         Ok(())
@@ -487,7 +496,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let config_dir = app.path().app_config_dir().map_err(std::io::Error::other)?;
-            fs::create_dir_all(&config_dir)?;
+            // The logs folder exists up front so "Open logs folder" works before a launch.
+            fs::create_dir_all(config_dir.join("logs"))?;
 
             let first_run = !config_dir.join("settings.json").is_file();
             let mut settings = Settings::load(&config_dir).unwrap_or_default();
@@ -522,4 +532,56 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running Bonfire");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::openable_path;
+    use std::fs;
+    use std::path::PathBuf;
+    use tempfile::TempDir;
+
+    fn tree() -> (TempDir, Vec<PathBuf>) {
+        let temp = TempDir::new().unwrap();
+        let game = temp.path().join("DSR");
+        fs::create_dir_all(game.join("mods")).unwrap();
+        fs::create_dir_all(temp.path().join("DSR-evil")).unwrap();
+        fs::write(game.join("modengine.toml"), "").unwrap();
+        fs::write(game.join("DarkSoulsRemastered.exe"), "").unwrap();
+        (temp, vec![game])
+    }
+
+    fn path(temp: &TempDir, rel: &str) -> String {
+        temp.path().join(rel).to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn opens_folders_and_text_files_inside_a_root() {
+        let (temp, roots) = tree();
+        assert!(openable_path(&roots, &path(&temp, "DSR")).is_ok());
+        assert!(openable_path(&roots, &path(&temp, "DSR/mods")).is_ok());
+        assert!(openable_path(&roots, &path(&temp, "DSR/modengine.toml")).is_ok());
+    }
+
+    #[test]
+    fn refuses_executables_missing_paths_and_other_folders() {
+        let (temp, roots) = tree();
+        let refused = [
+            "DSR/DarkSoulsRemastered.exe",
+            "DSR/missing",
+            "DSR-evil",
+            "DSR/mods/../../DSR-evil",
+        ];
+        for rel in refused {
+            assert!(openable_path(&roots, &path(&temp, rel)).is_err(), "{rel}");
+        }
+    }
+
+    #[test]
+    fn refuses_symlinks_that_leave_the_root() {
+        let (temp, roots) = tree();
+        std::os::unix::fs::symlink(temp.path().join("DSR-evil"), temp.path().join("DSR/escape"))
+            .unwrap();
+        assert!(openable_path(&roots, &path(&temp, "DSR/escape")).is_err());
+    }
 }

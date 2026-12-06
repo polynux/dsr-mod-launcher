@@ -17,7 +17,11 @@ const APPIMAGE_MARKERS: [&str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"];
 pub fn command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
     let appdir = env::var("APPDIR").unwrap_or_default();
-    for (key, value) in env_fixups(env::vars(), &appdir) {
+    // `env::vars()` panics on non-UTF-8 entries; those cannot name APPDIR
+    // paths we know how to rewrite, so they are passed through untouched.
+    let vars = env::vars_os()
+        .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)));
+    for (key, value) in env_fixups(vars, &appdir) {
         match value {
             Some(value) => command.env(key, value),
             None => command.env_remove(key),

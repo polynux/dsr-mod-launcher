@@ -342,8 +342,18 @@ pub fn spawn(
         .stdout(Stdio::from(stdout))
         .stderr(Stdio::from(log));
 
-    if !plan.env.iter().any(|(key, _)| key == "WINEDLLOVERRIDES") {
-        process.env_remove("WINEDLLOVERRIDES");
+    // Variables Bonfire manages: inherited copies must not leak in when the
+    // plan leaves them out (for example Steam* with Steam integration off).
+    for key in [
+        "WINEDLLOVERRIDES",
+        "SteamAppId",
+        "SteamGameId",
+        "SteamClientLaunch",
+        "SteamEnv",
+    ] {
+        if !plan.env.iter().any(|(name, _)| name == key) {
+            process.env_remove(key);
+        }
     }
     match settings.runtime {
         RuntimeKind::Proton => {
