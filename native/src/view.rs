@@ -3,8 +3,8 @@
 use crate::settings::{LaunchTarget, RuntimeKind, Settings};
 use crate::state::{Bonfire, Issue, Row, browse_game_dir, browse_game_exe, edit_game};
 use rune::{
-    Color, Cx, El, Family, LineCap, LiveRegion, ScrollSpec, Shape, TextEdit, TextStyle, Tx, col,
-    el, row, text, text_input,
+    Color, Cursor, Cx, El, Family, LineCap, LiveRegion, ScrollSpec, Shape, TextEdit, TextStyle, Tx,
+    col, el, row, text, text_input,
 };
 
 /// Below this width the two panes stack.
@@ -20,6 +20,7 @@ struct Palette {
     ink: Color,
     flame: Color,
     flame_hover: Color,
+    flame_press: Color,
     flame_ink: Color,
     error: Color,
 }
@@ -35,6 +36,7 @@ fn palette() -> Palette {
         ink: Color::srgb(0xeef2ed),
         flame: Color::srgb(0xf0a848),
         flame_hover: Color::srgb(0xf8bd6c),
+        flame_press: Color::srgb(0xdd9434),
         flame_ink: Color::srgb(0x1d1509),
         error: Color::srgb(0xff9f8a),
     }
@@ -206,7 +208,10 @@ fn status(state: &Bonfire, issues: &[Issue], gutter: f32, p: &Palette) -> El {
             let (line, color) = match exit.code {
                 Some(0) => ("The last run exited normally.".into(), p.moss),
                 Some(code) => (
-                    format!("The last run exited with code {code}. Its log: {}", exit.log),
+                    format!(
+                        "The last run exited with code {code}. Its log: {}",
+                        exit.log
+                    ),
                     p.error,
                 ),
                 None => ("The last run ended without an exit code.".into(), p.moss),
@@ -223,7 +228,7 @@ fn status(state: &Bonfire, issues: &[Issue], gutter: f32, p: &Palette) -> El {
                 .iter()
                 .any(|issue| issue.blocking && issue.row == Row::Game)
                 .then(|| {
-                    button("fix-game", "Fix the game settings", p)
+                    button("fix-game", "Fix the game settings", 38.0, p)
                         .on_press(edit_game)
                         .self_start()
                         .mt(12.0)
@@ -264,34 +269,41 @@ fn launch(state: &Bonfire, size: f32, gutter: f32, p: &Palette) -> El {
         .focus_ring(3.0, -9.0, p.flame_ink)
         .child(text(label).font(style(size, 630.0, size * 1.1)).color(ink));
     if !ready {
-        return slab.disabled(true);
+        return slab.disabled(true).cursor(Cursor::NotAllowed);
     }
     slab.focusable(true)
+        .cursor(Cursor::Pointer)
         .hover_fill(p.flame_hover)
+        .press_fill(p.flame_press)
         .on_press(|state: &mut Bonfire| state.launch())
-        .child(
-            text("Ctrl+Enter")
-                .font(style(14.0, 500.0, 18.0))
-                .color(ink),
-        )
+        .child(text("Ctrl+Enter").font(style(14.0, 500.0, 18.0)).color(ink))
 }
 
 /* ── Shared pieces ─────────────────────────────────────────── */
 
-fn button(key: &'static str, label: &'static str, p: &Palette) -> El {
+/// The look of a button, shared by real buttons and the Change chip in a Setup row.
+fn button_face(label: &'static str, height: f32, p: &Palette) -> El {
     row()
-        .key(key)
+        .center()
+        .h(height)
+        .px(if height < 38.0 { 12.0 } else { 16.0 })
+        .radius(5.0)
+        .fill(p.stone_3)
+        .border(1.0, p.edge)
+        .child(text(label).font(style(15.0, 550.0, 18.0)).color(p.ink))
+}
+
+fn button(key: impl Into<String>, label: &'static str, height: f32, p: &Palette) -> El {
+    button_face(label, height, p)
+        .key(key.into())
         .role("button")
         .label(label)
         .focusable(true)
         .focus_ring(2.0, 2.0, p.flame)
-        .center()
-        .h(38.0)
-        .px(16.0)
-        .radius(5.0)
-        .border(1.0, p.edge)
-        .hover_fill(p.stone_3)
-        .child(text(label).font(style(15.0, 550.0, 18.0)).color(p.ink))
+        .cursor(Cursor::Pointer)
+        .hover_fill(p.stone_4)
+        .hover_border(p.ink)
+        .press_fill(p.stone_2)
 }
 
 fn pane_head(title: &'static str, note: String, p: &Palette) -> El {
@@ -313,13 +325,16 @@ fn pane_head(title: &'static str, note: String, p: &Palette) -> El {
 fn checkbox(on: bool, p: &Palette) -> El {
     let square = el().size(22.0, 22.0).radius(4.0);
     if on {
-        square.fill(p.ink).shape(
-            Shape::new()
-                .view_box(22.0, 22.0)
-                .stroke_svg("M6 11.5 L9.7 15 L16 7.5", 2.5, LineCap::Butt, p.stone_1),
-        )
+        square
+            .fill(p.ink)
+            .shape(Shape::new().view_box(22.0, 22.0).stroke_svg(
+                "M6 11.5 L9.7 15 L16 7.5",
+                2.5,
+                LineCap::Butt,
+                p.stone_1,
+            ))
     } else {
-        square.border(1.5, p.edge)
+        square.border(1.5, p.edge).group_border(p.ink)
     }
 }
 
@@ -339,7 +354,10 @@ fn check_row(key: String, name: &str, on: bool, place: Option<&'static str>, p: 
         .py(8.0)
         .mx(-12.0)
         .radius(5.0)
+        .cursor(Cursor::Pointer)
+        .hover_group()
         .hover_fill(p.stone_2)
+        .press_fill(p.stone_3)
         .child(checkbox(on, p))
         .child(
             paragraph(
@@ -384,9 +402,12 @@ fn mods(state: &Bonfire, gutter: f32, p: &Palette) -> El {
         .collect();
     dlls.sort_by_key(|(dll, _)| dll.name.to_lowercase());
 
-    pane.children(state.mods.is_empty().then(|| {
-        help("No mod folders yet. Put one in the game's mods/ folder.")
-    }))
+    pane.children(
+        state
+            .mods
+            .is_empty()
+            .then(|| help("No mod folders yet. Put one in the game's mods/ folder.")),
+    )
     .children(state.mods.iter().map(|entry| {
         let path = entry.path.clone();
         check_row(entry.path.clone(), &entry.name, entry.enabled, None, p)
@@ -411,8 +432,14 @@ fn mods(state: &Bonfire, gutter: f32, p: &Palette) -> El {
     .children(dlls.into_iter().map(|(dll, active)| {
         let path = dll.path.clone();
         let place = if active { "dllMods/" } else { "InactiveDLLs/" };
-        check_row(format!("dll-{}", dll.name), &dll.name, active, Some(place), p)
-            .on_press(move |state: &mut Bonfire| state.toggle_dll(&path, !active))
+        check_row(
+            format!("dll-{}", dll.name),
+            &dll.name,
+            active,
+            Some(place),
+            p,
+        )
+        .on_press(move |state: &mut Bonfire| state.toggle_dll(&path, !active))
     }))
 }
 
@@ -486,7 +513,13 @@ fn issue_line(issue: &Issue, p: &Palette) -> El {
     paragraph(issue.text.clone(), style(14.0, 400.0, 21.0), color)
 }
 
-fn setup_row(row_id: Row, name: &'static str, state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
+fn setup_row(
+    row_id: Row,
+    name: &'static str,
+    state: &Bonfire,
+    issues: &[Issue],
+    p: &Palette,
+) -> El {
     let open = row_id == Row::Game && state.game_open;
     let (value, details) = summary(row_id, state);
     let answer = col()
@@ -525,12 +558,21 @@ fn setup(state: &Bonfire, issues: &[Issue], gutter: f32, p: &Palette) -> El {
         .expanded(state.game_open)
         .focusable(true)
         .focus_ring(2.0, 0.0, p.flame)
-        .hover_fill(p.stone_3)
+        .cursor(Cursor::Pointer)
+        .hover_group()
+        .hover_fill(if state.game_open {
+            p.stone_2
+        } else {
+            p.stone_3
+        })
+        .press_fill(p.stone_1)
         .on_press(|state: &mut Bonfire| state.game_open = !state.game_open)
         .child(
-            text(if state.game_open { "Close" } else { "Change" })
-                .font(style(14.0, 400.0, 24.0))
-                .color(p.moss),
+            // The whole row is the button; this shows it and lights up with it.
+            button_face(if state.game_open { "Close" } else { "Change" }, 30.0, p)
+                .my(-3.0)
+                .group_fill(p.stone_4)
+                .group_border(p.ink),
         );
     let mut card = col().key("game").mx(-16.0).radius(5.0).child(game);
     if state.game_open {
@@ -550,11 +592,11 @@ fn setup(state: &Bonfire, issues: &[Issue], gutter: f32, p: &Palette) -> El {
         .pb(32.0)
         .child(pane_head("Setup", String::new(), p))
         .child(card)
-        .children(
-            read_only
-                .into_iter()
-                .map(|(id, name)| setup_row(id, name, state, issues, p).mx(-16.0)),
-        )
+        .children(read_only.into_iter().map(|(id, name)| {
+            setup_row(id, name, state, issues, p)
+                .key(format!("{name}-row"))
+                .mx(-16.0)
+        }))
         .child(
             paragraph(
                 "Only the Game row can be edited in this prototype.",
@@ -612,6 +654,8 @@ fn field(
         .key(key)
         .label(label)
         .single_line()
+        .cursor(Cursor::Text)
+        .hover_border(if invalid { p.error } else { p.moss })
         .on_edit(lens)
         .on_input_change(|state: &mut Bonfire, _| state.fields_changed())
         .on_focus_lost(|state: &mut Bonfire, _| state.save())
@@ -635,14 +679,8 @@ fn field(
                 .justify_between()
                 .child(text(label).font(style(16.0, 550.0, 24.0)).color(p.ink))
                 .child(
-                    text("Browse…")
-                        .key(format!("{key}-browse"))
-                        .role("button")
+                    button(format!("{key}-browse"), "Browse…", 30.0, p)
                         .label(format!("Browse for the {}", label.to_lowercase()))
-                        .focusable(true)
-                        .focus_ring(2.0, 2.0, p.flame)
-                        .font(style(15.0, 550.0, 24.0))
-                        .color(p.ink)
                         .on_press(browse),
                 ),
         )

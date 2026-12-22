@@ -2,7 +2,7 @@
 
 use crate::state::{Bonfire, Row, SCENES};
 use crate::view::view;
-use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune::{Cursor, Env, Key, KeyEvent, Mods, Runtime};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
@@ -123,7 +123,15 @@ fn a_missing_game_folder_blocks_launch_until_it_is_fixed() {
     // The header button opens the row and puts the cursor in the field.
     click(&mut rt, "fix-game");
     assert!(rt.state.game_open);
-    press(&mut rt, Key::Text("a".into()), Mods { ctrl: true, cmd: true, ..Mods::NONE });
+    press(
+        &mut rt,
+        Key::Text("a".into()),
+        Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::NONE
+        },
+    );
     press(&mut rt, Key::Text(good.clone()), Mods::NONE);
     assert_eq!(rt.state.settings.game_dir, good);
     assert!(rt.state.can_launch());
@@ -156,10 +164,19 @@ fn problems_land_on_the_row_that_fixes_them() {
     let cases = [
         ("Game folder not found: /games/proton/wine", Row::Game),
         ("Choose the executable to launch.", Row::Game),
-        ("Choose a Proton compat-data folder (usually x).", Row::Runtime),
+        (
+            "Choose a Proton compat-data folder (usually x).",
+            Row::Runtime,
+        ),
         ("Choose a Wine binary.", Row::Runtime),
-        ("dinput8.dll was not found in the game folder.", Row::ModEngine),
-        ("Gamescope frame rate must be between 1 and 1000.", Row::Display),
+        (
+            "dinput8.dll was not found in the game folder.",
+            Row::ModEngine,
+        ),
+        (
+            "Gamescope frame rate must be between 1 and 1000.",
+            Row::Display,
+        ),
         ("Could not parse extra gamescope arguments: x", Row::Display),
         ("Could not parse arguments: x", Row::Command),
     ];
@@ -201,4 +218,37 @@ fn launch_stays_pinned_in_a_narrow_window() {
     settle(&mut rt);
     let ([_, y, _, _], _) = rt.presented("launch").unwrap();
     assert!(y.abs() < 1.0, "launch sits at {y}");
+}
+
+/// Whatever a click acts on shows the hand; a Launch that can't act says so.
+#[test]
+fn the_pointer_shows_what_can_be_clicked() {
+    for name in ["open", "blocked"] {
+        let temp = TempDir::new().unwrap();
+        let mut state = Bonfire::load(temp.path().into());
+        SCENES.iter().find(|(scene, _)| *scene == name).unwrap().1(&mut state);
+        let mut rt = window(state, (1180.0, 860.0));
+        let controls: Vec<_> = rt
+            .elements()
+            .into_iter()
+            .filter(|element| matches!(&*element.role, "button" | "checkbox"))
+            .collect();
+        assert!(controls.len() > 6, "{name}: {} controls", controls.len());
+        for control in controls {
+            let [x, y, w, h] = control.rect;
+            rt.pointer_move(x + w / 2.0, y + h / 2.0);
+            rt.frame(1.0 / 60.0);
+            let expected = if control.path.ends_with("launch") && !rt.state.can_launch() {
+                Cursor::NotAllowed
+            } else {
+                Cursor::Pointer
+            };
+            assert_eq!(rt.cursor(), expected, "{name}: {}", control.path);
+        }
+        // Rows that can't be edited yet don't pretend to be clickable.
+        let (x, y) = rt.find("Mod Engine-row").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rt.cursor(), Cursor::Default);
+    }
 }

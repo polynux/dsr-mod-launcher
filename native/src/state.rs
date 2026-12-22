@@ -176,7 +176,11 @@ impl Bonfire {
 /// The Setup row that fixes a backend message. The paths after ": " are left out
 /// so a folder name can't pick the row.
 fn row_for(message: &str) -> Row {
-    let text = message.split(": /").next().unwrap_or(message).to_lowercase();
+    let text = message
+        .split(": /")
+        .next()
+        .unwrap_or(message)
+        .to_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
     if has(&["dinput8.dll", "mod engine config"]) {
         Row::ModEngine

@@ -17,7 +17,11 @@ mod launch;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/modengine.rs"]
 mod modengine;
-#[allow(dead_code, clippy::derivable_impls, clippy::field_reassign_with_default)]
+#[allow(
+    dead_code,
+    clippy::derivable_impls,
+    clippy::field_reassign_with_default
+)]
 #[path = "../../src-tauri/src/settings.rs"]
 mod settings;
 
