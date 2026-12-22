@@ -16,17 +16,19 @@ runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108
 runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
 
 # licences <name> <folder> [find options]: print every licence file in the folder, once each.
-seen=
+seen='|'
 licences() {
     name=$1 top=$2
     shift 2
-    for file in $(find "$top" "$@" -type f \( -iname '*licen[cs]e*' -o -iname 'copying*' \
-        -o -iname 'notice*' -o -iname 'third_party*' \) ! -name '*.rs' | LC_ALL=C sort); do
-        case " $seen " in *" $file "*) continue ;; esac
-        seen="$seen $file"
+    find "$top" "$@" -type f \( -iname '*licen[cs]e*' -o -iname 'copying*' \
+        -o -iname 'notice*' -o -iname 'third_party*' \) ! -name '*.rs' |
+        LC_ALL=C sort > "$out/licence-files"
+    while IFS= read -r file; do
+        case $seen in *"|$file|"*) continue ;; esac
+        seen="$seen$file|"
         printf '\n===== %s: %s =====\n\n' "$name" "${file#"$top"/}"
         cat "$file"
-    done
+    done < "$out/licence-files"
 }
 
 cargo build --release --locked

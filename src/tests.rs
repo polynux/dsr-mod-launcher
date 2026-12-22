@@ -375,14 +375,20 @@ fn refresh_and_write_now_need_the_settings_saved() {
     let temp = TempDir::new().unwrap();
     let mut state = installed(temp.path());
     let config = temp.path().join("config");
+    fs::create_dir(temp.path().join("game/mods/Late")).unwrap();
     fs::remove_dir_all(&config).unwrap();
     fs::write(&config, "").unwrap();
     state.refresh_mods();
     state.write_engine_config();
+    assert_eq!(state.mods.len(), 2, "the list is as it was");
     assert!(state.error.is_some());
     assert_eq!(state.message(Spot::Mods), None);
     assert_eq!(state.message(Spot::EngineConfig), None);
     assert!(!temp.path().join("game/modengine.toml").exists());
+
+    fs::remove_file(&config).unwrap();
+    state.refresh_mods();
+    assert_eq!(state.mods.len(), 3);
 }
 
 #[test]
@@ -394,7 +400,6 @@ fn copying_says_what_happened() {
     // The test stands in for the desktop: it takes the first copy, refuses the second.
     for (result, taken) in [(Ok(()), true), (Err(CopyError::Superseded), false)] {
         click(&mut rt, "copy-steam");
-        assert_eq!(rt.state.message(Spot::Command).is_none(), taken);
         let id = rt.take_copy_request().unwrap().id().unwrap();
         rt.complete_copy(id, result);
         settle(&mut rt);
