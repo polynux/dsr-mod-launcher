@@ -6,3 +6,4 @@ src-tauri/gen/
 .impeccable/questions/
 .impeccable/review/
 .codegraph/
+native/target/
