@@ -14,5 +14,5 @@ render() {
 }
 render launcher ready 1180x700
 render problems blocked 1180x700
+render mod-engine noengine 1180x960
 render proton-versions runtimes 1180x860
-render display-settings display 1180x860

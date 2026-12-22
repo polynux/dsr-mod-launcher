@@ -1,242 +1,132 @@
 # Bonfire
 
-A small Dark Souls: Remastered mod launcher for Linux. A native Rust app whose window is drawn by [Rune](https://github.com/anomalyco/rune). Ships as a 15 MB AppImage.
+**Play Dark Souls: Remastered with mods on Linux.** Bonfire finds your game, installs your mods, and starts everything with the right Proton settings.
 
-![Bonfire ready to launch: mods on the left, setup on the right, Launch in the top-right corner](assets/screenshots/launcher.png)
+![Bonfire ready to launch: mods on the left, setup on the right, and the Launch button in the top-right corner](assets/screenshots/launcher.png)
 
-## Features
+- Turn mods on and off with one click, and install them from their ZIP file.
+- Choose your Proton or Wine version from a list.
+- See at a glance whether the game can start, and what to fix if it can't.
+- Use gamescope for resolution, frame cap and fullscreen, if you want to.
 
-- Auto-detects DSR (Steam app `570940`) across Steam library folders, including external drives. Detection is optional; any game folder can be set manually.
-- Detects Proton, GE-Proton, custom `compatibilitytools.d` installs (per-user and system-wide), and system Wine.
-- Launches through Proton with the correct environment:
-  - `STEAM_COMPAT_CLIENT_INSTALL_PATH` (a neutral Proton path is used when Steam is absent)
-  - `STEAM_COMPAT_DATA_PATH` (configurable Proton compat-data / prefix folder)
-  - `SteamAppId` / `SteamGameId` / `SteamClientLaunch` / `SteamEnv` only when Steam integration is on
-- Launches through Wine with a configurable `WINEPREFIX`.
-- **Steam is optional.** Turn off Steam integration for standalone copies; Proton still runs, just without Steamworks.
-- **Gamescope wrapper**: output/game resolutions, frame cap, windowed/borderless/fullscreen, keyboard grab, forced mouse grab, and arbitrary extra gamescope flags.
-- Configurable game folder, executable, extra arguments, and `WINEDLLOVERRIDES`.
-- Installs **Simplified ModEngine 2** from a downloaded ZIP directly into the game folder, with optional overwrite for updates.
-- Installs mod ZIPs directly:
-  - folder mods are unpacked into `mods/<name>` and enabled automatically
-  - archives containing only DLLs are installed into `dllMods/`
-  - `modengine.toml` is regenerated after installation
-- Simplified ModEngine 2 integration:
-  - lists `mods/` folders and writes `modengine.toml`
-  - automatically adds `dinput8=n,b` when Mod Engine is enabled
-  - moves DLL mods between `dllMods/` (active) and `InactiveDLLs/`
-- Optional custom loader target for ModEngine forks that ship their own launcher.
-- Validation with a direct link to the field that fixes each problem, a copyable command preview, and per-launch logs with the exit code.
-- Knows when the game it launched is running, so you can't launch it twice, and shows how it exited.
-- Steam launch-options helper for people who prefer launching from Steam.
+**[Download Bonfire](https://github.com/polynux/dsr-mod-launcher/releases/latest)** (also on [Forgejo](https://git.grossebeut.eu/polynux/dsr-mod-launcher/releases/latest))
 
-## What is actually required
+> [!WARNING]
+> **Before you play with mods:** [back up your saves](#back-up-your-saves), and play offline. Playing online with mods can get you banned.
 
-1. **Linux and a Dark Souls: Remastered install** (Steam or standalone).
-2. **A runtime**: Proton (official, GE-Proton, or another build) or Wine.
-3. **[Simplified ModEngine 2](https://www.nexusmods.com/darksoulsremastered/mods/766)** if you want mods. Bonfire can extract its ZIP into the game folder for you.
-   - Official [ModEngine2](https://github.com/soulsmods/ModEngine2) does **not** support DSR. The Simplified fork does.
-   - Nexus does not expose a public direct-download API for this mod, so Bonfire opens the Nexus page and then installs the ZIP you downloaded. It does not bypass Nexus.
+## What you need
 
-**Steam is not required by Bonfire.** If Steam is not installed, leave the Steam root empty and turn off Steam integration; Proton still receives a valid neutral `STEAM_COMPAT_CLIENT_INSTALL_PATH` so its script runs. Steamworks saves, achievements, and online play naturally require Steam, so a legitimate Steam copy will normally want Steam running.
+- **Dark Souls: Remastered**, already installed.
+- **Proton or Wine.** If you play through Steam, you already have Proton.
+- **A recent 64-bit Linux system**, with glibc 2.43 or newer. To see yours, run `ldd --version`.
 
-Bonfire does not download the game, ModEngine, or mods. It configures and launches what you installed.
+Bonfire doesn't include the game or any mods.
 
-## How DSR modding works on Linux
+## Get started
 
-The Simplified ModEngine 2 approach is a DLL override, not a launcher-side injection:
+### 1. Start Bonfire
 
-1. `dinput8.dll` sits next to `DarkSoulsRemastered.exe`.
-2. `WINEDLLOVERRIDES="dinput8=n,b"` forces Wine to load that DLL as native first.
-3. ModEngine reads `modengine.toml` and redirects/loads `mods/` and `dllMods/`.
-4. The game is launched normally.
+Download the file that ends in `.AppImage`. Then right-click it, open its properties and allow it to run as a program. Double-click it to start.
 
-Steam's own launch option for this is:
-
-```
-WINEDLLOVERRIDES="dinput8=n,b" %command%
-```
-
-Bonfire instead invokes Proton directly, which lets it apply the override and all prefix variables without editing Steam's config. The effective command is shown in the UI. Example with Steam integration:
+Or in a terminal:
 
 ```sh
-STEAM_COMPAT_CLIENT_INSTALL_PATH="$HOME/.local/share/Steam" \
-STEAM_COMPAT_DATA_PATH="$HOME/.local/share/Steam/steamapps/compatdata/570940" \
-SteamAppId=570940 SteamGameId=570940 SteamClientLaunch=1 SteamEnv=1 \
-WINEDLLOVERRIDES="dinput8=n,b" \
-"$HOME/.local/share/Steam/steamapps/common/Proton 11.0/proton" \
-  run "$HOME/Games/DARK SOULS REMASTERED/DarkSoulsRemastered.exe"
+chmod +x Bonfire-*.AppImage
+./Bonfire-*.AppImage
 ```
 
-With Steam integration off, the `Steam*` variables are omitted and `STEAM_COMPAT_CLIENT_INSTALL_PATH` falls back to the Proton install folder. Proton only uses that path to look for optional Steam client DLLs, so Steam does not need to exist.
+There is nothing to install. On its first start, Bonfire looks for your game and for Proton by itself.
 
-`steam -applaunch 570940` is deliberately not used: environment variables given to that command do not reliably reach the already-running Steam client's game process. If you want to launch from Steam, copy the Steam launch options from **Command** in Setup.
+### 2. Check that the game is found
 
-## Using Bonfire
+Look at the top of the window:
 
-Everything is in one window: the launch state and the Launch button on top, mods on the left, setup on the right.
+- **Bonfire lit** and an orange **Launch** button: everything is ready.
+- **Bonfire not lit** and a grey button: something is missing. Click the buttons under the message, and each one takes you to the setting to fix.
 
-### Launching
+![Bonfire showing two problems, with a button for each one](assets/screenshots/problems.png)
 
-- The header says whether the game can launch and what will load. The flame and the **Launch** button are lit when it can, and grey when something blocks it. Each blocking problem gets a button that opens the setting to fix.
-- **Launch** (or `Ctrl+Enter`) is disabled while the game launched by Bonfire is still running. When it exits, the exit code and an **Open log** link appear in the header.
+If your game wasn't found, click **Detect installs**. If that doesn't help, click **Change** on the **Game** row, then **Browse…**, and choose the folder that contains `DarkSoulsRemastered.exe`.
 
-![Two problems block the launch: the header has a button for each, and the text sits on the row that fixes it](assets/screenshots/problems.png)
+### 3. Install Mod Engine
 
-### Mods
+Mods need a small free add-on called **Simplified ModEngine 2**. You only do this once.
 
-- **Mods** lists the folders in `<game>/mods/`. Tick the ones to load. **Install ZIP…** unpacks a downloaded mod: folder mods go to `mods/<name>` and are turned on; archives that hold only DLLs go to `dllMods/`.
-- **DLL mods** checkboxes move each DLL between `dllMods/` (loaded) and `InactiveDLLs/` (parked).
+1. On the **Mod Engine** row, click **Change**. If there is an **Install Mod Engine** button at the top, it takes you to the same place.
+2. Click **Open the Nexus page** and download the ZIP file. Nexus Mods asks you to log in.
+3. Back in Bonfire, click **Choose ZIP and install…** and pick that file.
 
-### Setup
+![The Mod Engine row, open, with the button to the Nexus page and the install button](assets/screenshots/mod-engine.png)
 
-Each row shows its current value. Press **Change** to edit it in place. **Detect installs** looks through your Steam libraries and fills in what is missing or broken; it leaves settings that work alone.
+### 4. Add your mods
 
-| Choosing a Proton version | Gamescope settings |
+1. Download a mod for Dark Souls: Remastered as a ZIP file.
+2. In Bonfire, click **Install ZIP…** and pick it. The mod appears in the list, already turned on.
+3. Tick or untick mods to choose which ones to use.
+
+**Is your mod a `.7z` or `.rar` file?** Extract it yourself, click **Open folder**, copy the mod's folder into `mods`, then click **Refresh**.
+
+### 5. Play
+
+Click **Launch**, or press `Ctrl+Enter`.
+
+If you own the game on Steam, keep Steam running. Your saves and achievements need it.
+
+## Everyday tasks
+
+| I want to… | Do this |
 | --- | --- |
-| ![The Runtime row open, with a dropdown of Proton versions](assets/screenshots/proton-versions.png) | ![The Display row open, with the gamescope options](assets/screenshots/display-settings.png) |
+| Play without mods | Open **Mod Engine**, untick **Load Simplified ModEngine 2** |
+| Remove a mod | Click **Open folder**, delete its folder in `mods`, then click **Refresh** |
+| Update a mod | Remove it first, then install the new ZIP |
+| Update Mod Engine | Open **Mod Engine**, tick **Replace existing engine files**, then choose the new ZIP |
+| Change the Proton version | Open **Runtime** and pick one from the list |
+| Set the resolution or a frame cap | Open **Display** and tick **Run inside gamescope** (gamescope has to be installed) |
+| Start from Steam instead | Open **Command** and copy the **Steam launch options** |
+| Update Bonfire | Download the new AppImage and delete the old one. Your settings are kept |
 
-1. **Game** — pick the DSR folder. The executable defaults to `DarkSoulsRemastered.exe` and may stay relative.
-2. **Runtime** — Proton or Wine. Pick a detected install, or browse to the `proton` script (or its install folder) or a Wine binary. Detection covers Steam libraries, `compatibilitytools.d` in each Steam root, and the system-wide `/usr/share/steam/compatibilitytools.d` used by distro packages such as Arch's `proton-ge-custom`.
-   - **Proton prefix folder** is the `compatdata/570940` folder, not its `pfx` child. Proton creates `pfx` there on first launch. Any writable folder works for a custom prefix.
-   - **Wine prefix folder** maps to `WINEPREFIX` in Wine mode. The default is `~/.local/share/bonfire/wineprefix`.
-   - **Steam integration** is optional. When off, the Steam folder and app id are ignored and no `Steam*` variables are set. Proton still launches.
-3. **Mod Engine** — turn on **Load Simplified ModEngine 2** for the `dinput8=n,b` override and config generation. To install or update it, open the Nexus page, download the ZIP, then **Choose ZIP and install…**. Tick **Replace existing engine files** for updates. An existing `modengine.toml` is never replaced by the archive's copy; Bonfire regenerates it.
-4. **Display** — optional gamescope wrapper around Proton or Wine:
-   - **Output size** maps to `-W`/`-H`, **Game size** to `-w`/`-h`; leave both empty for gamescope's defaults.
-   - **Frame cap** maps to `-r`; empty means off.
-   - **Window** is windowed (no flag), borderless (`-b`) or fullscreen (`-f`).
-   - **Keep the mouse inside the game** maps to `--force-grab-cursor`; **Grab the keyboard** to `-g`.
-   - **Extra gamescope arguments** go before `--`, for example `--adaptive-sync --scaler fit`.
-5. **Command** — a custom loader for ME2 forks (it runs from its own folder), arguments, extra `WINEDLLOVERRIDES`, the full launch command, the Steam launch-options string, and buttons to open the logs and game folders.
+![Choosing a Proton version from the list](assets/screenshots/proton-versions.png)
 
-Every change is saved as you make it, to:
+## Back up your saves
+
+Your saves are in this folder:
 
 ```
-~/.config/dev.polynux.bonfire/settings.json
+~/.local/share/Steam/steamapps/compatdata/570940/pfx/drive_c/users/steamuser/Documents/NBGI/DARK SOULS REMASTERED
 ```
 
-Launch logs go to:
+Copy it somewhere safe before you add or change mods. Saves made with a mod may not work without it.
 
-```
-~/.config/dev.polynux.bonfire/logs/launch-<unix-time>-<ms>.log
-```
+If you changed the **Proton prefix folder** in Bonfire, look in that folder instead of `compatdata/570940`.
 
-The log captures Proton/Wine and game stdout/stderr, and ends with the exit code. Bonfire keeps the 30 most recent logs.
+## If something goes wrong
 
-## Mod Engine config ownership
+**The Launch button is grey.**
+Click the buttons under "Bonfire not lit". Each one opens the setting that needs your attention.
 
-When **Load Simplified ModEngine 2** is on, Bonfire writes the configured `modengine.toml` (default: game root) on launch, after installing a mod or Mod Engine, and on **Write now** in Setup. This intentionally overwrites that file. The generated config contains:
+**The game starts, but without my mods.**
+Check that the mod is ticked, and that the **Mod Engine** row says **On**. If it says **On, but not installed**, follow [step 3](#3-install-mod-engine).
 
-```toml
-[modengine]
-debug = false
-external_dlls = []
+**The game closes right away.**
+Click **Open log** at the top of the window. Try turning all mods off, then on again one by one, or pick another Proton version.
 
-[extension.mod_loader]
-enabled = true
-loose_params = false
+**Bonfire says it couldn't install my mod.**
+The message gives the reason. Usually the mod is already installed (remove it first), or the file isn't a ZIP.
 
-[[extension.mod_loader.mods]]
-enabled = true
-name = "Classic Bonfire"
-path = "mods/Classic Bonfire"
+**Bonfire doesn't start.**
+Start it from a terminal to see the message:
+- `version 'GLIBC_2.43' not found`: your Linux system is too old for this version.
+- A message about FUSE: start it with `./Bonfire-*.AppImage --appimage-extract-and-run`.
 
-[extension.scylla_hide]
-enabled = false
-```
+**Still stuck?** [Open an issue](https://github.com/polynux/dsr-mod-launcher/issues) and attach the log. The logs are in `~/.config/dev.polynux.bonfire/logs`. They contain folder paths with your user name, so check them before you share them.
 
-Mod paths are relative to the game folder. Disabled mods are written with `enabled = false`, so toggles survive.
+## Learn more
 
-DLL management moves files:
-
-- `dllMods/` — loaded by Simplified ModEngine 2
-- `InactiveDLLs/` — parked DLLs
-
-Only `.dll` files inside those two folders are touched. If a file with the same name already exists in the destination, the move is refused.
-
-## Build
-
-You need Rust (built and tested with 1.100) and, for the AppImage, `mksquashfs` and `jq`:
-
-```sh
-sudo pacman -S --needed base-devel squashfs-tools jq
-```
-
-Then:
-
-```sh
-cargo run --release   # run it
-./package.sh          # build target/appimage/Bonfire-<version>-x86_64.AppImage
-```
-
-An optimised build takes a few minutes. `package.sh` downloads the AppImage runtime once, from a pinned release, and checks its SHA-256 on every build.
-
-The AppImage carries no system libraries. It needs a glibc at least as new as the one on the machine that built it, and it draws with Vulkan (without a driver, on the CPU). Bonfire removes the AppImage's own variables from the environment of every program it starts, so Proton, Wine, gamescope and your browser run as if started from your desktop.
-
-Rune has no releases yet. `Cargo.toml` pins one commit of its `dev` branch: change it on purpose, then run the checks and look at the pictures again.
-
-### Checks
-
-```sh
-cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
-```
-
-The tests click and type in the real window without opening one, against throwaway game folders.
-
-To look at a state without opening a window, render it to a PNG. The states are made up and listed in `src/scenes.rs`. This works in debug builds only:
-
-```sh
-cargo run -- --snap /tmp/bonfire.png --scene blocked --size 900x640
-assets/screenshots/render.sh   # the pictures in this README
-```
-
-## Project layout
-
-```
-src/main.rs        the window, and Ctrl+Enter
-src/state.rs       everything the window shows, and every action
-src/view.rs        header, Launch and the Mods pane
-src/setup.rs       the Setup pane
-src/parts.rs       colours, text styles, buttons, switches, fields
-src/fields.rs      the typed-in settings, and which control fixes which problem
-src/scenes.rs      made-up states for pictures and tests
-src/tests.rs       drives the window without opening it
-src/settings.rs    persisted settings
-src/detect.rs      Steam libraries, DSR, Proton/GE-Proton/Wine, compatdata
-src/launch.rs      validation, launch plans, Proton/Wine env, gamescope wrapper, spawn + logs
-src/modengine.rs   modengine.toml generation, mods + DLL management
-src/install.rs     secure ZIP extraction, Mod Engine + mod installers
-src/open.rs        opening folders, logs and links with the desktop's default apps
-src/host.rs        clean environment for child processes when running as an AppImage
-assets/fonts/      Public Sans (SIL OFL, license alongside)
-```
-
-## Caveats
-
-- **Back up your saves** before switching mods. DSR saves live inside the Proton prefix; modded saves and vanilla saves can collide.
-- **Play offline.** Modding online can get you banned.
-- The app does not modify Steam launch options, anti-cheat, or game files.
-- Proton path detection requires a normal `proton` script (official or GE-Proton). Runtime managers that only expose UMU wrappers may need a manual path.
-- Gamescope options map to gamescope 3.x flags: `-W/-H`, `-w/-h`, `-r`, `-b/-f`, `-g`, `--force-grab-cursor`, then extra arguments, then `-- runtime`. Older gamescope builds may not understand newer flags.
-- `gamescope` is an optional runtime dependency; install it with your distro package manager (for example `sudo pacman -S gamescope`).
-- If the prefix does not exist yet, the first launch lets Proton/Wine create it; the prefix path's parent must be writable.
-- `WINEDLLOVERRIDES` entries are `;`-separated. When Mod Engine is enabled, Bonfire removes any existing `dinput8`/`dinput8.dll` entry and inserts `dinput8=n,b` at the front.
-- With Steam integration off, a legitimate Steam copy may not initialize Steamworks (achievements/online/saves). Use Steam integration or Wine for standalone copies as appropriate.
-- **ZIP installers accept `.zip` only.** 7z/RAR are not supported.
-- ZIP extraction rejects traversal paths and symlinks, caps the archive at 32 GiB, and refuses to overwrite `DarkSoulsRemastered.exe` or `start_protected_game.exe`. Installing Mod Engine skips `mods/`, `dllMods/`, and `InactiveDLLs/` from the archive so user mods are untouched; existing engine files require **Overwrite existing files**.
-- Mod installation refuses to replace an existing mod folder or DLL. Rename/remove the old one first.
-- Bonfire tracks the process it launched. With Proton, that is the `proton` script, which normally lives as long as the game. If the game keeps running after that process exits, Launch becomes available again.
-
-## References
-
-- [Simplified ModEngine 2 (Nexus 766)](https://www.nexusmods.com/darksoulsremastered/mods/766)
-- [ModEngine2 upstream](https://github.com/soulsmods/ModEngine2)
-- [Dark Souls Remastered Mod Launcher (Nexus 1517)](https://www.nexusmods.com/darksoulsremastered/mods/1517) — GUI reference for profiles/DLL handling
-- [Mod-Engine-GUI-DSR (Nexus 1300)](https://www.nexusmods.com/darksoulsremastered/mods/1300) — config GUI reference
+- [How it works](docs/how-it-works.md): every setting, what Bonfire changes in your game folder, and the exact launch command.
+- [Development](docs/development.md): build Bonfire yourself and find your way around the code.
 
 ## Licence
 
-Bonfire is free software under the [GNU General Public License, version 3](LICENSE): you may use, study, share and change it, and what you distribute from it has to stay under the same licence, with its source.
+Bonfire is free software under the [GNU GPL, version 3](LICENSE). You may use, share and change it. If you share a changed version, share its source under the same licence.
 
-The bundled font, Public Sans, is under the [SIL Open Font License](assets/fonts/OFL-PublicSans.txt). The AppImage carries the licences of the libraries compiled into it, in `usr/share/licenses/bonfire/`.
+The bundled font, Public Sans, is under the [SIL Open Font License](assets/fonts/OFL-PublicSans.txt). The AppImage also carries the licences of the libraries it is built from.
