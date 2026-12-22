@@ -4,7 +4,7 @@ use crate::fields::{Fix, Issue};
 use crate::parts::{
     Look, Palette, button, check_row, heading, help, mono, palette, paragraph, report, style,
 };
-use crate::setup::setup;
+use crate::setup::{runtime_menu, setup};
 use crate::state::{Bonfire, Spot, go_to, pick_mod_zip, plural};
 use rune::{Cursor, Cx, El, LiveRegion, ScrollSpec, Shape, Tx, col, el, row, text};
 
@@ -18,23 +18,25 @@ pub fn view(state: &Bonfire, cx: &mut Cx<Bonfire>) -> El {
     let page = col().key("page").w_full().h_full().fill(p.stone_1);
 
     if width < STACKS_BELOW {
-        return page.child(
-            col()
-                .key("scroll")
-                .grow(1.0)
-                .min_h(0.0)
-                .scroll(ScrollSpec::default())
-                // Focused fields must clear the pinned Launch bar.
-                .scroll_padding_sides([80.0, 0.0, 24.0, 0.0])
-                .child(status(state, &issues, 20.0, &p))
-                .child(launch(state, 26.0, 20.0, &p).h(62.0).sticky_top(0.0))
-                .child(mods(state, 20.0, &p).key("mods-pane"))
-                .child(
-                    setup(state, &issues, 20.0, &p)
-                        .key("setup-pane")
-                        .fill(p.stone_2),
-                ),
-        );
+        return page
+            .child(
+                col()
+                    .key("scroll")
+                    .grow(1.0)
+                    .min_h(0.0)
+                    .scroll(ScrollSpec::default())
+                    // Focused fields must clear the pinned Launch bar.
+                    .scroll_padding_sides([80.0, 0.0, 24.0, 0.0])
+                    .child(status(state, &issues, 20.0, &p))
+                    .child(launch(state, 26.0, 20.0, &p).h(62.0).sticky_top(0.0))
+                    .child(mods(state, 20.0, &p).key("mods-pane"))
+                    .child(
+                        setup(state, &issues, 20.0, &p)
+                            .key("setup-pane")
+                            .fill(p.stone_2),
+                    ),
+            )
+            .children(runtime_menu(state, width - 40.0, &p));
     }
 
     let setup_width = (width * 0.44).clamp(430.0, 680.0);
@@ -67,6 +69,7 @@ pub fn view(state: &Bonfire, cx: &mut Cx<Bonfire>) -> El {
                     .scroll_padding(24.0),
             ),
     )
+    .children(runtime_menu(state, setup_width - 64.0, &p))
 }
 
 /* ── State and Launch ──────────────────────────────────────── */

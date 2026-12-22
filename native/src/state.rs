@@ -50,6 +50,8 @@ pub struct Bonfire {
     pub validation: Validation,
     /// Detected Proton and Wine installs.
     pub runtimes: Vec<RuntimeInstall>,
+    /// The list of detected installs is showing.
+    pub runtime_menu: bool,
     /// One editor per `Field`, in the order of `Field::ALL`.
     edits: Vec<TextEdit>,
     /// The Setup rows that are open.
@@ -84,6 +86,7 @@ impl Bonfire {
             dlls: DllMods::default(),
             validation: Validation::default(),
             runtimes: Vec::new(),
+            runtime_menu: false,
             edits: Vec::new(),
             open: Vec::new(),
             overwrite_engine: false,
@@ -163,7 +166,16 @@ impl Bonfire {
         self.refresh();
     }
 
+    /// The detected installs of the kind in use.
+    pub fn installs(&self) -> impl Iterator<Item = &RuntimeInstall> {
+        let kind = self.settings.runtime;
+        self.runtimes
+            .iter()
+            .filter(move |install| install.kind == kind)
+    }
+
     pub fn choose_runtime(&mut self, path: &str) {
+        self.runtime_menu = false;
         self.set_field(Field::RuntimePath, path);
         self.save();
         self.refresh();
@@ -381,7 +393,12 @@ impl Bonfire {
         let settings = self.settings.clone();
         self.background(
             move || detect::detect(&settings).runtimes,
-            |state, runtimes| state.runtimes = runtimes,
+            |state, runtimes| {
+                // Detect installs may have been faster.
+                if state.runtimes.is_empty() {
+                    state.runtimes = runtimes;
+                }
+            },
         );
     }
 

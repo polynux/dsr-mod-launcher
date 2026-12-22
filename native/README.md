@@ -4,7 +4,7 @@ A trial of Bonfire's window built with [Rune](https://github.com/anomalyco/rune)
 
 It uses the Tauri app's own backend modules, included by path in `src/main.rs`, and **the same settings file**: a mod you turn on here is on there too. Don't run both at once: each keeps its own copy of the settings and the last one to save wins.
 
-It does everything the Tauri app does. It differs in small ways: detected Proton and Wine installs are a list of choices instead of a menu, and results show next to the button you pressed instead of in a pop-up.
+It does everything the Tauri app does. It differs in one small way: results show next to the button you pressed instead of in a pop-up.
 
 ```sh
 cd native

@@ -51,6 +51,18 @@ pub const SCENES: &[Scene] = &[
         ];
         state.open = vec![Row::ModEngine];
     }),
+    ("runtimes", |state| {
+        ready(state);
+        state
+            .runtimes
+            .extend((1..=40).rev().map(|i| RuntimeInstall {
+                name: format!("GE-Proton8-{i}"),
+                path: format!("/steam/compatibilitytools.d/GE-Proton8-{i}/proton"),
+                kind: RuntimeKind::Proton,
+            }));
+        state.open = vec![Row::Runtime];
+        state.runtime_menu = true;
+    }),
     ("running", |state| {
         ready(state);
         state.running = Some(Running {

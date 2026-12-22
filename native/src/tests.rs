@@ -452,17 +452,55 @@ fn detecting_leaves_working_choices_alone() {
     assert_eq!(state.runtimes.len(), 2);
 }
 
+/// The Runtime row, open, with its list of installs dropped down.
+fn with_runtime_menu(root: &Path, runtimes: Vec<RuntimeInstall>) -> Runtime<Bonfire> {
+    let mut state = installed(root);
+    state.runtimes = runtimes;
+    state.open = vec![Row::Runtime];
+    let mut rt = window(state, (1180.0, 860.0));
+    click(&mut rt, "runtime-select");
+    assert!(rt.find("runtime-menu").is_some());
+    rt
+}
+
 #[test]
 fn picking_a_detected_runtime_uses_it() {
     let temp = TempDir::new().unwrap();
-    let mut state = installed(temp.path());
-    state.runtimes = found(temp.path()).runtimes;
-    state.open = vec![Row::Runtime];
-    let mut rt = window(state, (1180.0, 1600.0));
+    let mut rt = with_runtime_menu(temp.path(), found(temp.path()).runtimes);
     assert!(rt.find("install-/wine").is_none(), "Wine is not a Proton");
     click(&mut rt, "install-/GE");
     assert_eq!(saved(temp.path()).proton_path, "/GE");
     assert_eq!(rt.state.edit(Field::RuntimePath).text, "/GE");
+    assert!(rt.find("runtime-menu").is_none());
+}
+
+#[test]
+fn a_long_list_of_runtimes_scrolls_and_works_from_the_keyboard() {
+    let temp = TempDir::new().unwrap();
+    let many = (0..50).map(|i| RuntimeInstall {
+        name: format!("Proton {i}"),
+        path: format!("/p{i}"),
+        kind: RuntimeKind::Proton,
+    });
+    let mut rt = with_runtime_menu(temp.path(), many.collect());
+    let ([_, y, _, h], _) = rt.presented("runtime-menu").unwrap();
+    assert!(h <= 330.0 && y + h <= 860.0, "the list is {h} tall at {y}");
+
+    assert_eq!(focused(&rt).as_deref(), Some("install-/p0"));
+    press(&mut rt, Key::End, Mods::NONE);
+    assert_eq!(focused(&rt).as_deref(), Some("install-/p49"));
+    let ([_, top, _, height], _) = rt.presented("install-/p49").unwrap();
+    assert!(top >= y && top + height <= y + h, "the last one is in view");
+    press(&mut rt, Key::Enter, Mods::NONE);
+    assert_eq!(saved(temp.path()).proton_path, "/p49");
+
+    // It opens again on the install in use, and Escape leaves it alone.
+    click(&mut rt, "runtime-select");
+    assert_eq!(focused(&rt).as_deref(), Some("install-/p49"));
+    press(&mut rt, Key::Escape, Mods::NONE);
+    assert!(!rt.state.runtime_menu);
+    assert_eq!(focused(&rt).as_deref(), Some("runtime-select"));
+    assert_eq!(rt.state.settings.proton_path, "/p49");
 }
 
 /// Every scene at every size keeps its text and controls inside the window's width.

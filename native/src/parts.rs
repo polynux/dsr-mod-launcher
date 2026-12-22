@@ -182,20 +182,6 @@ fn checkbox(on: bool, p: &Palette) -> El {
     }
 }
 
-fn radio(on: bool, p: &Palette) -> El {
-    let ring = el()
-        .size(20.0, 20.0)
-        .radius(10.0)
-        .center()
-        .border(1.5, if on { p.ink } else { p.edge })
-        .group_border(p.ink);
-    if on {
-        ring.child(el().size(10.0, 10.0).radius(5.0).fill(p.ink))
-    } else {
-        ring
-    }
-}
-
 /// A whole row that acts as one control: its mark, its name, and an optional note.
 fn choice_row(mark: El, name: &str, size: f32, on: bool, p: &Palette) -> El {
     row()
@@ -251,13 +237,6 @@ pub fn switch(
     col()
         .child(control.described_by(note_key.clone()))
         .child(help(note, p).key(note_key).ml(34.0))
-}
-
-/// A list where one entry is picked, such as the detected Proton installs.
-pub fn radio_row(key: String, name: &str, on: bool, p: &Palette) -> El {
-    choice_row(radio(on, p), name, 16.0, on, p)
-        .key(key)
-        .role("radio")
 }
 
 /// Two or three choices side by side.

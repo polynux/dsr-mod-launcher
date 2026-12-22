@@ -3,11 +3,14 @@
 use crate::fields::{Field, Fix, Issue, Row, file_name, runtime_name};
 use crate::parts::{
     Look, Palette, button, button_face, heading, help, input, issue_line, label, labelled_field,
-    mono, paragraph, problems, radio_row, report, segments, style, switch, text_field,
+    mono, paragraph, problems, report, segments, style, switch, text_field,
 };
 use crate::settings::{GamescopeScreen, LaunchTarget, RuntimeKind};
 use crate::state::{Bonfire, Spot, copy_command, copy_steam_options, pick_engine_zip};
-use rune::{Cursor, El, LiveRegion, col, row, text};
+use rune::{
+    Align, Color, Cursor, El, HasPopup, LineCap, LiveRegion, ScrollSpec, Shape, Side, col, el, row,
+    text,
+};
 
 pub fn setup(state: &Bonfire, issues: &[Issue], gutter: f32, p: &Palette) -> El {
     let saved = if state.is_saved() {
@@ -203,6 +206,126 @@ fn game(state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
         ))
 }
 
+/// The current install, and the button that opens `runtime_menu`.
+fn runtime_select(state: &Bonfire, p: &Palette) -> El {
+    let current = state
+        .installs()
+        .find(|install| install.path == state.settings.proton_path);
+    let any = state.installs().next().is_some();
+    let (name, ink) = match current {
+        Some(install) => (install.name.as_str(), p.ink),
+        None if any => ("Choose a detected install…", p.moss),
+        None => ("None found. Set the path below.", p.moss),
+    };
+    let arrow = el()
+        .size(12.0, 8.0)
+        .shape(Shape::new().view_box(12.0, 8.0).stroke_svg(
+            "M1.5 1.5 L6 6 L10.5 1.5",
+            1.5,
+            LineCap::Round,
+            p.moss,
+        ));
+    let select = row()
+        .key("runtime-select")
+        .role("button")
+        .label(format!("Detected installs: {name}"))
+        .has_popup(HasPopup::Listbox)
+        .expanded(state.runtime_menu)
+        .items_center()
+        .gap(12.0)
+        .h(42.0)
+        .px(12.0)
+        .radius(5.0)
+        .border(1.0, if any { p.edge } else { p.stone_4 })
+        .child(
+            text(name.to_string())
+                .font(style(16.0, 400.0, 22.0))
+                .color(ink)
+                .truncate()
+                .grow(1.0),
+        );
+    if !any {
+        return select.disabled(true).cursor(Cursor::NotAllowed);
+    }
+    select
+        .fill(p.stone_2)
+        .focusable(true)
+        .focus_ring(2.0, 2.0, p.flame)
+        .cursor(Cursor::Pointer)
+        .hover_fill(p.stone_3)
+        .hover_border(p.moss)
+        .press_fill(p.stone_4)
+        .on_press(|state: &mut Bonfire| state.runtime_menu = true)
+        .child(arrow)
+}
+
+/// The list under `runtime_select`. It scrolls, so any number of installs fits.
+/// Mounted on the page, where no pane can cut it off.
+pub fn runtime_menu(state: &Bonfire, width: f32, p: &Palette) -> Option<El> {
+    if !state.runtime_menu || state.installs().next().is_none() {
+        return None;
+    }
+    let current = &state.settings.proton_path;
+    let known = state.installs().any(|install| install.path == *current);
+    let options = state.installs().enumerate().map(|(index, install)| {
+        let path = install.path.clone();
+        let on = install.path == *current;
+        let option = row()
+            .key(format!("install-{path}"))
+            .role("option")
+            .label(install.name.clone())
+            .a11y_selected(on)
+            .focusable(true)
+            .focus_ring(2.0, -2.0, p.flame)
+            .cursor(Cursor::Pointer)
+            .items_center()
+            .min_h(38.0)
+            .px(12.0)
+            .py(6.0)
+            .radius(3.0)
+            .hover_fill(p.stone_4)
+            .press_fill(p.stone_2)
+            .child(paragraph(
+                install.name.clone(),
+                style(16.0, if on { 550.0 } else { 400.0 }, 22.0),
+                p.ink,
+            ))
+            .on_press(move |state: &mut Bonfire| state.choose_runtime(&path));
+        let option = if on { option.fill(p.stone_4) } else { option };
+        // The keyboard starts on the install in use.
+        if on || (!known && index == 0) {
+            option.autofocus()
+        } else {
+            option
+        }
+    });
+    let list = col()
+        .key("runtime-options")
+        .shrink()
+        .min_h(0.0)
+        // Six and a half rows: the cut-off one shows that there are more.
+        .max_h(250.0)
+        .padding(4.0)
+        .scroll(ScrollSpec::default())
+        .children(options);
+    Some(
+        col()
+            .key("runtime-menu")
+            .role("listbox")
+            .label("Detected installs")
+            .focus_group()
+            .modal(true, |state: &mut Bonfire| state.runtime_menu = false)
+            .focus_return("runtime-select")
+            .anchored_fit("runtime-select", Side::Bottom, Align::Start, 4.0)
+            .w(width)
+            .radius(5.0)
+            .fill(p.stone_3)
+            .border(1.0, p.edge)
+            .shadow(8.0, 24.0, Color::srgba(0x00000080))
+            .child(list),
+    )
+}
+
 fn runtime(state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
     let settings = &state.settings;
     let proton = settings.runtime == RuntimeKind::Proton;
@@ -214,30 +337,10 @@ fn runtime(state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
         p,
         |state, kind| state.change(|settings| settings.runtime = kind),
     );
-    let installs: Vec<_> = state
-        .runtimes
-        .iter()
-        .filter(|install| install.kind == settings.runtime)
-        .collect();
     let detected = col()
-        .gap(2.0)
-        .child(label("Detected installs", p).mb(4.0))
-        .child(if installs.is_empty() {
-            help("None found. Set the path below.", p)
-        } else {
-            let rows = installs.into_iter().map(|install| {
-                let path = install.path.clone();
-                let on = install.path == settings.proton_path;
-                radio_row(format!("install-{path}"), &install.name, on, p)
-                    .on_press(move |state: &mut Bonfire| state.choose_runtime(&path))
-            });
-            col()
-                .key("installs")
-                .role("radiogroup")
-                .label("Detected installs")
-                .focus_group()
-                .children(rows)
-        });
+        .gap(6.0)
+        .child(label("Detected installs", p))
+        .child(runtime_select(state, p));
     let body = col().child(kind).child(detected);
     if !proton {
         return body
