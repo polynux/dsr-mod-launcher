@@ -234,3 +234,9 @@ assets/fonts/      Public Sans (SIL OFL, license alongside)
 - [ModEngine2 upstream](https://github.com/soulsmods/ModEngine2)
 - [Dark Souls Remastered Mod Launcher (Nexus 1517)](https://www.nexusmods.com/darksoulsremastered/mods/1517) — GUI reference for profiles/DLL handling
 - [Mod-Engine-GUI-DSR (Nexus 1300)](https://www.nexusmods.com/darksoulsremastered/mods/1300) — config GUI reference
+
+## Licence
+
+Bonfire is free software under the [GNU General Public License, version 3](LICENSE): you may use, study, share and change it, and what you distribute from it has to stay under the same licence, with its source.
+
+The bundled font, Public Sans, is under the [SIL Open Font License](assets/fonts/OFL-PublicSans.txt). The AppImage carries the licences of the libraries compiled into it, in `usr/share/licenses/bonfire/`.

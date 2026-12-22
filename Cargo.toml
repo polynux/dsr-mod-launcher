@@ -3,6 +3,7 @@ name = "bonfire"
 version = "0.2.0"
 description = "Dark Souls: Remastered mod launcher for Linux"
 edition = "2024"
+license = "GPL-3.0-only"
 publish = false
 
 # Rune has no releases. This pins one commit of its `dev` branch.
