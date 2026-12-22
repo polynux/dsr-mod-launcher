@@ -363,6 +363,7 @@ select {
 
 .field-status { color: var(--moss); font-size: var(--text-s); }
 .field-status:empty { display: none; }
+.field-status.is-warn { color: var(--ink); }
 .field-status.is-error { color: var(--error); }
 #engineStatus { margin: 0 0 var(--space-5); }
 
