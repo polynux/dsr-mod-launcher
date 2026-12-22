@@ -42,7 +42,7 @@ A two-column grid shared by the header and the panes: the left column flexes, th
 ## Components
 
 - **Header:** the mark, a two-word state ("Bonfire lit", "Bonfire not lit"), then one sentence saying what will load or how much is left to fix. The last exit code and its log link sit here too.
-- **Mod and DLL rows:** the whole row is the label of its checkbox. The folder path is a tooltip, because it repeats the name. DLL rows show the folder the file is in, because the switch moves it.
+- **Mod and DLL rows:** the whole row is the label of its checkbox. Mod folder paths are left out, because they repeat the name. DLL rows show the folder the file is in, because the checkbox moves it.
 - **Setup rows:** `<details>` elements. `Change` becomes `Close`.
 - **Browse and Write now** sit on the label line, so a path gets the full width of the column.
 - **On/off** is always the same checkbox.

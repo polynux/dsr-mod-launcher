@@ -556,7 +556,7 @@ function renderModList() {
   list.replaceChildren(
     ...state.mods.map((mod) =>
       el("li", {}, [
-        el("label", { className: "item", title: mod.path }, [
+        el("label", { className: "item" }, [
           el("input", {
             type: "checkbox",
             checked: mod.enabled,
@@ -587,7 +587,7 @@ function renderDllList() {
   list.replaceChildren(
     ...all.map((file) =>
       el("li", {}, [
-        el("label", { className: "item", title: file.path }, [
+        el("label", { className: "item" }, [
           el("input", {
             type: "checkbox",
             checked: file.active,
