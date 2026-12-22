@@ -1,7 +1,7 @@
 //! What the window shows, and everything a click can do to it.
 
 use crate::detect::{self, Detections, RuntimeInstall};
-use crate::fields::{Field, Fix, Issue, Pick, Row};
+use crate::fields::{Field, Fix, Issue, Pick, Row, runtime_name};
 use crate::install::{self, EngineInstall, ModInstall, ModInstallKind};
 use crate::launch::{self, Validation};
 use crate::modengine::{self, DllMods, ModInfo};
@@ -62,6 +62,8 @@ pub struct Bonfire {
     pub busy: bool,
     pub running: Option<Running>,
     pub last_exit: Option<Exit>,
+    /// Closing was put off once because saving failed.
+    gave_up_saving: bool,
     /// Why the last launch or save failed.
     pub error: Option<String>,
     messages: [Option<Message>; SPOTS],
@@ -74,7 +76,9 @@ impl Bonfire {
     /// Load the saved settings, or detect them on a first run.
     pub fn load(config_dir: PathBuf) -> Self {
         let first_run = !config_dir.join("settings.json").is_file();
-        let mut settings = Settings::load(&config_dir).unwrap_or_default();
+        let loaded = Settings::load(&config_dir);
+        let damaged = !first_run && loaded.is_none();
+        let mut settings = loaded.unwrap_or_default();
         if first_run {
             detect::apply_defaults(&mut settings);
         }
@@ -93,6 +97,7 @@ impl Bonfire {
             busy: false,
             running: None,
             last_exit: None,
+            gave_up_saving: false,
             error: None,
             messages: [const { None }; SPOTS],
             handle: None,
@@ -102,9 +107,33 @@ impl Bonfire {
         if first_run {
             state.save();
         }
+        if damaged {
+            state.keep_damaged_settings();
+        }
         state.sync_edits();
         state.refresh();
         state
+    }
+
+    /// Set the unreadable settings.json aside, so the next save doesn't destroy it.
+    fn keep_damaged_settings(&mut self) {
+        let file = self.config_dir.join("settings.json");
+        let kept = self.config_dir.join("settings.json.damaged");
+        self.error = Some(match std::fs::rename(&file, &kept) {
+            Ok(()) => format!(
+                "The settings file couldn't be read, so Bonfire started with the defaults. The old file is kept as {}.",
+                kept.display()
+            ),
+            Err(error) => format!("The settings file couldn't be read or set aside: {error}"),
+        });
+    }
+
+    /// Save what isn't saved yet before the window closes. When that fails, the
+    /// window stays open once to say so; closing it again gives up.
+    pub fn may_close(&mut self) -> bool {
+        let done = self.is_saved() || self.gave_up_saving || self.save();
+        self.gave_up_saving = !done;
+        done
     }
 
     /// Read the game folder again and check the settings.
@@ -155,15 +184,15 @@ impl Bonfire {
             .collect();
     }
 
-    /// Take over what was typed. Saving waits until the field loses focus.
+    /// Take over what was typed, and save it.
     pub fn typed(&mut self, field: Field) {
         let edit = &mut self.edits[field as usize];
-        if field.is_number() {
-            edit.text.retain(|c| c.is_ascii_digit());
+        if field.is_number() && !edit.text.bytes().all(|c| c.is_ascii_digit()) {
+            let digits: String = edit.text.chars().filter(char::is_ascii_digit).collect();
+            edit.amend_text(digits);
         }
         let text = edit.text.clone();
-        field.write(&mut self.settings, &text);
-        self.refresh();
+        self.change(|settings| field.write(settings, &text));
     }
 
     /// The detected installs of the kind in use.
@@ -172,6 +201,16 @@ impl Bonfire {
         self.runtimes
             .iter()
             .filter(move |install| install.kind == kind)
+    }
+
+    /// What to call the Proton or Wine in use; empty when none is chosen.
+    pub fn runtime_name(&self) -> String {
+        self.installs()
+            .find(|install| install.path == self.settings.proton_path)
+            .map_or_else(
+                || runtime_name(&self.settings),
+                |install| install.name.clone(),
+            )
     }
 
     pub fn choose_runtime(&mut self, path: &str) {
@@ -270,7 +309,9 @@ impl Bonfire {
 
     pub fn refresh_mods(&mut self) {
         self.refresh();
-        self.say(Spot::Mods, "Mod list refreshed.");
+        if self.save() {
+            self.say(Spot::Mods, "Mod list refreshed.");
+        }
     }
 
     /* ── Slow work ─────────────────────────────────────────── */
@@ -314,18 +355,22 @@ impl Bonfire {
         let name = file_label(&archive);
         self.say(Spot::Mods, format!("Installing {name}…"));
         let game = self.settings.game_dir.clone();
+        let folder = game.clone();
         self.exclusive(
-            move || install::install_mod_zip(&game, &archive),
+            move || install::install_mod_zip(&folder, &archive),
             move |state, result| {
                 let report = result
-                    .map(|installed| state.mod_installed(&installed))
+                    .map(|installed| state.mod_installed(&installed, &game))
                     .map_err(|error| format!("Couldn't install {name}: {error}"));
                 state.report(Spot::Mods, report);
             },
         );
     }
 
-    fn mod_installed(&mut self, installed: &ModInstall) -> String {
+    pub fn mod_installed(&mut self, installed: &ModInstall, game: &str) -> String {
+        if self.settings.game_dir != game {
+            return moved_on(&installed.name, game);
+        }
         let folder = installed.kind == ModInstallKind::Folder;
         if folder && !self.settings.enabled_mods.contains(&installed.path) {
             self.settings.enabled_mods.push(installed.path.clone());
@@ -357,16 +402,20 @@ impl Bonfire {
         self.say(Spot::Engine, format!("Extracting {name}…"));
         let game = self.settings.game_dir.clone();
         let overwrite = self.overwrite_engine;
+        let folder = game.clone();
         self.exclusive(
-            move || install::install_modengine_zip(&game, &archive, overwrite),
-            |state, result| {
-                let report = result.map(|installed| state.engine_installed(&installed));
+            move || install::install_modengine_zip(&folder, &archive, overwrite),
+            move |state, result| {
+                let report = result.map(|installed| state.engine_installed(&installed, &game));
                 state.report(Spot::Engine, report);
             },
         );
     }
 
-    fn engine_installed(&mut self, installed: &EngineInstall) -> String {
+    pub fn engine_installed(&mut self, installed: &EngineInstall, game: &str) -> String {
+        if self.settings.game_dir != game {
+            return moved_on("Mod Engine", game);
+        }
         self.change(|settings| settings.use_mod_engine = true);
         let mut done = format!(
             "Installed {}.",
@@ -383,7 +432,9 @@ impl Bonfire {
     }
 
     pub fn write_engine_config(&mut self) {
-        self.save();
+        if !self.save() {
+            return;
+        }
         let written = modengine::write_config(&self.settings).map(|path| format!("Wrote {path}"));
         self.report(Spot::EngineConfig, written);
     }
@@ -580,6 +631,14 @@ pub fn plural(count: usize, one: &str) -> String {
     format!("{count} {one}{}", if count == 1 { "" } else { "s" })
 }
 
+/// For an install that ends after the game folder was changed: the files are in
+/// the old folder, so nothing may be turned on or written for the new one.
+fn moved_on(name: &str, game: &str) -> String {
+    format!(
+        "Installed {name} into {game}. The game folder has changed since, so it was not turned on."
+    )
+}
+
 fn file_label(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
@@ -662,12 +721,20 @@ pub fn pick_engine_zip(_: &mut Bonfire, tx: &mut Tx) {
     pick_zip(Spot::Engine, Bonfire::install_engine, tx);
 }
 
+/// Copy `text`, then say whether the desktop took it.
+fn copy(text: String, name: &'static str, tx: &mut Tx) {
+    tx.copy_then(text, move |state: &mut Bonfire, result, _| {
+        let report = result
+            .map(|()| format!("{name} copied."))
+            .map_err(|_| "Couldn't copy. Select the text and copy it by hand.".to_string());
+        state.report(Spot::Command, report);
+    });
+}
+
 pub fn copy_command(state: &mut Bonfire, tx: &mut Tx) {
-    tx.copy(state.validation.command.clone());
-    state.say(Spot::Command, "Launch command copied.");
+    copy(state.validation.command.clone(), "Launch command", tx);
 }
 
 pub fn copy_steam_options(state: &mut Bonfire, tx: &mut Tx) {
-    tx.copy(state.steam_options());
-    state.say(Spot::Command, "Steam launch options copied.");
+    copy(state.steam_options(), "Steam launch options", tx);
 }

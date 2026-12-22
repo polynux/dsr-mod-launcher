@@ -1,7 +1,8 @@
 #!/bin/sh
 # Build the AppImage: target/appimage/Bonfire-<version>-x86_64.AppImage
-# Needs mksquashfs (squashfs-tools), and the network the first time, for the AppImage runtime.
+# Needs jq and mksquashfs (squashfs-tools), and the network the first time, for the AppImage runtime.
 set -eu
+seen=
 cd "$(dirname "$0")"
 
 app_id=dev.polynux.bonfire
@@ -23,6 +24,24 @@ echo "$runtime_sha256  $runtime" | sha256sum -c --quiet
 rm -rf "$dir"
 install -Dm755 target/release/bonfire "$dir/usr/bin/bonfire"
 install -Dm644 assets/fonts/OFL-PublicSans.txt "$dir/usr/share/licenses/bonfire/OFL-PublicSans.txt"
+# Everything compiled into the binary asks for its licence to travel with it.
+cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu |
+    jq -r '.packages[] | select(.source) | "\(.name) \(.version)\t\(.manifest_path)"' |
+    while IFS="$(printf '\t')" read -r name manifest; do
+        folder=${manifest%/Cargo.toml}
+        # Rune's crates keep theirs at the top of its repository.
+        case $folder in */git/checkouts/*/crates/*) folder=${folder%/crates/*} ;; esac
+        for file in "$folder"/LICEN[CS]E* "$folder"/COPYING* "$folder"/NOTICE* "$folder"/THIRD_PARTY*; do
+            [ -f "$file" ] || continue
+            case " $seen " in *" $file "*) continue ;; esac
+            seen="$seen $file"
+            printf '\n===== %s: %s =====\n\n' "$name" "${file##*/}"
+            cat "$file"
+        done
+    done > "$out/THIRD-PARTY-LICENSES.txt"
+grep -q '^===== rune' "$out/THIRD-PARTY-LICENSES.txt"
+install -Dm644 "$out/THIRD-PARTY-LICENSES.txt" \
+    "$dir/usr/share/licenses/bonfire/THIRD-PARTY-LICENSES.txt"
 install -Dm644 assets/icon-256.png \
     "$dir/usr/share/icons/hicolor/256x256/apps/$app_id.png"
 cp assets/icon-256.png "$dir/$app_id.png"

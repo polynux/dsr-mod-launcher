@@ -152,9 +152,7 @@ fn a_missing_game_folder_blocks_launch_until_it_is_fixed() {
     assert_eq!(rt.state.settings.game_dir, good);
     assert!(rt.state.can_launch());
 
-    // Typing is saved when the field loses focus.
-    assert_eq!(saved(temp.path()).game_dir, "/nowhere");
-    press(&mut rt, Key::Tab, Mods::NONE);
+    // Saved while the field still has focus, so a crash can't lose it.
     assert_eq!(saved(temp.path()).game_dir, good);
 }
 
@@ -212,6 +210,9 @@ fn every_problem_leads_to_the_control_that_fixes_it() {
             "dinput8.dll was not found in the game folder.",
             "install-engine",
         ),
+        ("Choose a Wine binary.", "runtime-path"),
+        ("The Proton prefix does not exist yet.", "compat-data"),
+        ("Arguments are passed directly. Remove `%command%`.", "args"),
         (
             "Steam integration is on, but no Steam root was found.",
             "steam-root",
@@ -268,9 +269,6 @@ fn every_text_field_can_be_typed_in_and_is_saved() {
             press(&mut rt, Key::Text("a".into()), all);
             press(&mut rt, Key::Text(value.into()), Mods::NONE);
             assert_eq!(field.read(&rt.state.settings), value, "{field:?}");
-            assert!(!rt.state.is_saved(), "{field:?}");
-            press(&mut rt, Key::Tab, Mods::NONE);
-            assert!(rt.state.is_saved(), "{field:?}");
             assert_eq!(field.read(&saved(temp.path())), value, "{field:?}");
             reached.push(field);
         }
@@ -284,13 +282,73 @@ fn every_text_field_can_be_typed_in_and_is_saved() {
 fn number_fields_drop_everything_but_digits() {
     let temp = TempDir::new().unwrap();
     let mut state = installed(temp.path());
-    state.edit_mut(Field::OutputWidth).text = "1a9-2 0".into();
-    state.typed(Field::OutputWidth);
-    assert_eq!(state.edit(Field::OutputWidth).text, "1920");
-    assert_eq!(state.settings.gamescope_output_width, 1920);
-    state.edit_mut(Field::OutputWidth).text.clear();
-    state.typed(Field::OutputWidth);
-    assert_eq!(state.settings.gamescope_output_width, 0);
+    state.change(|settings| {
+        settings.use_gamescope = true;
+        settings.gamescope_fps = 60;
+    });
+    state.sync_edits();
+    state.open = vec![Row::Display];
+    let mut rt = window(state, (1180.0, 2000.0));
+    rt.update(|_, tx| tx.focus("frame-cap", true));
+    settle(&mut rt);
+    // A refused letter leaves the cursor where it was.
+    press(&mut rt, Key::Home, Mods::NONE);
+    press(&mut rt, Key::Text("a".into()), Mods::NONE);
+    press(&mut rt, Key::Text("1".into()), Mods::NONE);
+    assert_eq!(rt.state.edit(Field::FrameCap).text, "160");
+    assert_eq!(saved(temp.path()).gamescope_fps, 160);
+}
+
+/// Enter works like Space on every control that isn't a text field.
+#[test]
+fn enter_presses_the_focused_button() {
+    let temp = TempDir::new().unwrap();
+    let mut rt = window(installed(temp.path()), (1180.0, 860.0));
+    for key in ["game-row", "launch"] {
+        rt.update(move |_, tx| tx.focus(key, true));
+        settle(&mut rt);
+        press(&mut rt, Key::Enter, Mods::NONE);
+    }
+    assert!(rt.state.is_open(Row::Game));
+    assert!(rt.state.running.is_some());
+}
+
+#[test]
+fn a_damaged_settings_file_is_kept() {
+    let temp = TempDir::new().unwrap();
+    installed(temp.path());
+    let config = temp.path().join("config");
+    fs::write(config.join("settings.json"), "{\"gameDir\": \"/gam").unwrap();
+    let mut state = Bonfire::load(config.clone());
+    assert!(
+        state
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("settings.json.damaged")
+    );
+    assert!(state.may_close());
+    state.change(|settings| settings.use_gamescope = true);
+    let kept = fs::read_to_string(config.join("settings.json.damaged")).unwrap();
+    assert_eq!(kept, "{\"gameDir\": \"/gam");
+}
+
+/// Closing without changes writes nothing. A failed save keeps the window open
+/// once to show why, then lets go.
+#[test]
+fn closing_warns_once_when_saving_fails() {
+    let temp = TempDir::new().unwrap();
+    let mut state = installed(temp.path());
+    let config = temp.path().join("config");
+    fs::remove_dir_all(&config).unwrap();
+    assert!(state.may_close());
+    assert!(!config.exists());
+
+    fs::write(&config, "a file where the folder should be").unwrap();
+    state.change(|settings| settings.use_gamescope = true);
+    assert!(state.error.is_some());
+    assert!(!state.may_close());
+    assert!(state.may_close());
 }
 
 /// Every switch and choice in Setup changes the setting it names.
@@ -358,6 +416,32 @@ fn installing_a_mod_zip_turns_the_mod_on() {
         "{text}"
     );
     assert!(!state.busy);
+}
+
+/// Changing the game folder during an install must not turn the mod on in the
+/// new folder, where its files are not.
+#[test]
+fn an_install_that_ends_in_another_game_folder_changes_nothing_there() {
+    let temp = TempDir::new().unwrap();
+    let mut state = installed(temp.path());
+    let old = state.settings.game_dir.clone();
+    let other = temp.path().join("other");
+    fs::create_dir_all(other.join("mods")).unwrap();
+    state.change(|settings| settings.game_dir = other.to_string_lossy().into());
+
+    let archive = zip(temp.path(), "Swords.zip", &["Swords/a.bnd"]);
+    let result = crate::install::install_mod_zip(&old, &archive).unwrap();
+    assert!(state.mod_installed(&result, &old).contains("not turned on"));
+    let archive = zip(temp.path(), "ME2.zip", &["dinput8.dll"]);
+    let result = crate::install::install_modengine_zip(&old, &archive, true).unwrap();
+    assert!(
+        state
+            .engine_installed(&result, &old)
+            .contains("not turned on")
+    );
+
+    assert!(saved(temp.path()).enabled_mods.is_empty());
+    assert!(!other.join("modengine.toml").exists());
 }
 
 #[test]
@@ -560,5 +644,40 @@ fn the_pointer_shows_what_can_be_clicked() {
             };
             assert_eq!(rt.cursor(), expected, "{name}: {}", control.path);
         }
+    }
+}
+
+/// Rune's own accessibility checks: names, roles, and references that exist.
+#[test]
+fn every_scene_passes_the_accessibility_audit() {
+    for (name, scene) in SCENES {
+        let temp = TempDir::new().unwrap();
+        let mut state = Bonfire::load(temp.path().into());
+        scene(&mut state);
+        let rt = window(state, (1180.0, 8000.0));
+        let issues = rt.a11y_audit();
+        assert!(issues.is_empty(), "{name}: {issues:#?}");
+    }
+}
+
+/// Screen readers hear a closed row's value and problems, not just its name.
+#[test]
+fn closed_rows_are_read_out_in_full() {
+    let temp = TempDir::new().unwrap();
+    let mut state = Bonfire::load(temp.path().into());
+    scene("blocked")(&mut state);
+    let rt = window(state, (1180.0, 860.0));
+    let elements = rt.elements();
+    let row = elements
+        .iter()
+        .find(|element| element.key.as_deref() == Some("runtime-row"));
+    let name = row.unwrap().accessible_name.as_deref().unwrap();
+    for part in [
+        "Runtime",
+        "GE-Proton9-20",
+        "Choose a Proton install",
+        "Change",
+    ] {
+        assert!(name.contains(part), "{name}");
     }
 }

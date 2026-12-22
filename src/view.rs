@@ -14,6 +14,8 @@ const STACKS_BELOW: f32 = 860.0;
 pub fn view(state: &Bonfire, cx: &mut Cx<Bonfire>) -> El {
     let p = palette();
     let (width, _) = cx.window_size();
+    // Enter presses the focused button, as Space does.
+    cx.press_on_return();
     let issues = state.issues();
     let page = col().key("page").w_full().h_full().fill(p.stone_1);
 
@@ -244,7 +246,6 @@ fn launch(state: &Bonfire, size: f32, gutter: f32, p: &Palette) -> El {
     let slab = row()
         .key("launch")
         .role("button")
-        .label(label)
         .described_by("state-note")
         .items_center()
         .justify_between()

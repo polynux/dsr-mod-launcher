@@ -1,11 +1,11 @@
 //! The Setup pane: one-line answers that open in place to be edited.
 
-use crate::fields::{Field, Fix, Issue, Row, file_name, runtime_name};
+use crate::fields::{Field, Fix, Issue, Row, file_name};
 use crate::parts::{
     Look, Palette, button, button_face, heading, help, input, issue_line, label, labelled_field,
-    mono, paragraph, problems, report, segments, style, switch, text_field,
+    mono, notes, paragraph, report, segments, style, switch, text_field,
 };
-use crate::settings::{GamescopeScreen, LaunchTarget, RuntimeKind};
+use crate::settings::{DEFAULT_GAME_EXE, GamescopeScreen, LaunchTarget, RuntimeKind};
 use crate::state::{Bonfire, Spot, copy_command, copy_steam_options, pick_engine_zip};
 use rune::{
     Align, Color, Cursor, El, HasPopup, LineCap, LiveRegion, ScrollSpec, Shape, Side, col, el, row,
@@ -76,7 +76,7 @@ fn summary(id: Row, state: &Bonfire) -> (String, String) {
                 (RuntimeKind::Proton, true) => "Steam integration on",
                 (RuntimeKind::Proton, false) => "Steam integration off",
             };
-            match runtime_name(settings) {
+            match state.runtime_name() {
                 name if name.is_empty() => ("Not chosen".into(), none()),
                 name => (name, steam.into()),
             }
@@ -106,10 +106,10 @@ fn summary(id: Row, state: &Bonfire) -> (String, String) {
         Row::Display => ("The game's own window".into(), none()),
         Row::Command => {
             let target = match settings.launch_target {
-                LaunchTarget::Game => &settings.game_exe,
-                LaunchTarget::Bootstrap => &settings.bootstrap_exe,
+                LaunchTarget::Game => or(file_name(&settings.game_exe), DEFAULT_GAME_EXE),
+                LaunchTarget::Bootstrap => or(file_name(&settings.bootstrap_exe), "Custom loader"),
             };
-            (or(file_name(target), "Not chosen"), settings.args.clone())
+            (target, settings.args.clone())
         }
     }
 }
@@ -117,6 +117,11 @@ fn summary(id: Row, state: &Bonfire) -> (String, String) {
 fn setup_row(id: Row, state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
     let open = state.is_open(id);
     let (value, details) = summary(id, state);
+    // Once the row is open, its problems sit under the controls instead.
+    let problems: Vec<_> = issues
+        .iter()
+        .filter(|issue| !open && issue.fix.is_some_and(|(fix, _)| fix.row() == id))
+        .collect();
     let answer = col()
         .grow(1.0)
         .min_w(0.0)
@@ -124,17 +129,10 @@ fn setup_row(id: Row, state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
         .children(
             (!details.is_empty()).then(|| paragraph(details, style(14.0, 400.0, 21.0), p.moss)),
         )
-        // Once the row is open, its problems sit under the controls instead.
-        .children(
-            issues
-                .iter()
-                .filter(|issue| !open && issue.fix.is_some_and(|(fix, _)| fix.row() == id))
-                .map(|issue| issue_line(issue, p)),
-        );
+        .children(problems.into_iter().map(|issue| issue_line(issue, p)));
     let head = row()
         .key(id.key())
         .role("button")
-        .label(id.name())
         .expanded(open)
         .focusable(true)
         .focus_ring(2.0, 0.0, p.flame)
@@ -510,14 +508,20 @@ fn display(state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
         return body;
     }
 
-    let pair = |title, (width, width_name), (height, height_name)| {
+    // Both numbers of a size share one problem, so both point at the width's notes.
+    let pair = |title, (width, width_name), (height, height_name): (Field, _)| {
+        let shared = format!("{}-notes", Field::key(width));
         col().gap(6.0).child(label(title, p)).child(
             row()
                 .items_center()
                 .gap(8.0)
                 .child(input(state, issues, width, width_name, "Width", p).w(96.0))
                 .child(text("×").font(style(16.0, 400.0, 24.0)).color(p.moss))
-                .child(input(state, issues, height, height_name, "Height", p).w(96.0)),
+                .child(
+                    input(state, issues, height, height_name, "Height", p)
+                        .described_by(shared)
+                        .w(96.0),
+                ),
         )
     };
     let sizes = row()
@@ -537,7 +541,7 @@ fn display(state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
         .gap(6.0)
         .child(label("Frame cap", p))
         .child(input(state, issues, Field::FrameCap, "Frame cap", "Off", p).w(96.0))
-        .children(problems(issues, Field::FrameCap, p));
+        .child(notes("", issues, Field::FrameCap, p));
 
     let available = if state.validation.gamescope_available {
         "Gamescope found."
@@ -553,8 +557,8 @@ fn display(state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
         p,
     ))
     .child(col().gap(8.0).child(sizes)
-.children(problems(issues, Field::OutputWidth, p))
-.children(problems(issues, Field::GameWidth, p)).child(help(
+.child(notes("", issues, Field::OutputWidth, p))
+.child(notes("", issues, Field::GameWidth, p)).child(help(
         "Leave a size empty for gamescope's default. Set both width and height, or neither.",
         p,
     )))

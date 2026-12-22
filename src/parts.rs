@@ -185,7 +185,6 @@ fn checkbox(on: bool, p: &Palette) -> El {
 /// A whole row that acts as one control: its mark, its name, and an optional note.
 fn choice_row(mark: El, name: &str, size: f32, on: bool, p: &Palette) -> El {
     row()
-        .label(name)
         .checked(on)
         .focusable(true)
         .focus_ring(2.0, 0.0, p.flame)
@@ -317,9 +316,6 @@ pub fn input(
         .cursor(Cursor::Text)
         .on_edit(move |state: &mut Bonfire| state.edit_mut(field))
         .on_input_change(move |state: &mut Bonfire, _| state.typed(field))
-        .on_focus_lost(|state: &mut Bonfire, _| {
-            state.save();
-        })
         .invalid(invalid)
         .described_by(format!("{key}-notes"))
         .color(p.ink)
@@ -341,13 +337,17 @@ pub fn input(
     }
 }
 
-/// The problems a field causes, under it.
-pub fn problems(issues: &[Issue], field: Field, p: &Palette) -> Vec<El> {
-    issues
+/// What describes a field, under it: a note, then the problems it causes.
+/// `input` points screen readers here.
+pub fn notes(note: &str, issues: &[Issue], field: Field, p: &Palette) -> El {
+    let problems = issues
         .iter()
-        .filter(|issue| issue.is_for(crate::fields::Fix::Field(field)))
-        .map(|issue| issue_line(issue, p))
-        .collect()
+        .filter(|issue| issue.is_for(crate::fields::Fix::Field(field)));
+    col()
+        .key(format!("{}-notes", field.key()))
+        .gap(4.0)
+        .children((!note.is_empty()).then(|| help(note, p)))
+        .children(problems.map(|issue| issue_line(issue, p)))
 }
 
 /// A labelled input with its Browse button, an explanation and its problems.
@@ -395,11 +395,5 @@ pub fn labelled_field(
                 .children(action),
         )
         .child(input(state, issues, field, name, placeholder, p))
-        .child(
-            col()
-                .key(format!("{}-notes", field.key()))
-                .gap(4.0)
-                .children((!note.is_empty()).then(|| help(note, p)))
-                .children(problems(issues, field, p)),
-        )
+        .child(notes(note, issues, field, p))
 }

@@ -110,7 +110,7 @@ Each row shows its current value. Press **Change** to edit it in place. **Detect
    - **Extra gamescope arguments** go before `--`, for example `--adaptive-sync --scaler fit`.
 5. **Command** — a custom loader for ME2 forks (it runs from its own folder), arguments, extra `WINEDLLOVERRIDES`, the full launch command, the Steam launch-options string, and buttons to open the logs and game folders.
 
-Settings auto-save to:
+Every change is saved as you make it, to:
 
 ```
 ~/.config/dev.polynux.bonfire/settings.json
@@ -157,10 +157,10 @@ Only `.dll` files inside those two folders are touched. If a file with the same 
 
 ## Build
 
-You need Rust (built and tested with 1.100) and, for the AppImage, `mksquashfs`:
+You need Rust (built and tested with 1.100) and, for the AppImage, `mksquashfs` and `jq`:
 
 ```sh
-sudo pacman -S --needed base-devel squashfs-tools
+sudo pacman -S --needed base-devel squashfs-tools jq
 ```
 
 Then:

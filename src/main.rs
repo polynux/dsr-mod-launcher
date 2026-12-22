@@ -61,8 +61,11 @@ fn main() {
         })
         .on_key_capture(on_key)
         .on_close_request(|state, _| {
-            state.save();
-            CloseResponse::Close
+            if state.may_close() {
+                CloseResponse::Close
+            } else {
+                CloseResponse::Defer
+            }
         })
         .run();
 }
