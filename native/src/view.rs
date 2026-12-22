@@ -620,6 +620,8 @@ fn field(
         .color(p.ink)
         .fill(p.stone_2)
         .border(1.0, if invalid { p.error } else { p.edge })
+        // Clicking into a field shows no focus ring, only this.
+        .focus_border(p.flame)
         .focus_ring(2.0, 2.0, p.flame)
         .radius(5.0)
         .px(12.0)
