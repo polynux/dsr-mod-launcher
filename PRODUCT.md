@@ -4,7 +4,7 @@
 
 ## Platform
 
-web
+Linux desktop, native window
 
 ## Users
 
@@ -20,14 +20,14 @@ A small, Linux-native launcher that invokes Proton or Wine directly with the rig
 
 ## Operating Context
 
-- Desktop Tauri 2 window (default 1180×860, minimum 900×640) on a Linux desktop, used right before playing.
+- Desktop window (default 1180×860; it stacks when tiled narrower than 860) on a Linux desktop, used right before playing.
 - Typical session: open, check status, maybe toggle a mod or install a ZIP downloaded from Nexus, launch, close.
 - Setup (game folder, runtime, prefix, Steam root, gamescope, overrides, custom loader) happens rarely and should not crowd the everyday screen.
 
 ## Capabilities and Constraints
 
-- Static frontend in `ui/` (plain HTML/CSS/JS, no build step), Rust backend in `src-tauri/`.
-- Must work fully offline: no fonts, scripts, or assets loaded from the internet at runtime; bundle everything.
+- One Rust program in `src/`; the window is drawn by Rune, pinned to one commit.
+- Must work fully offline: nothing is loaded from the internet at runtime; everything is bundled.
 - Distributed as an AppImage only.
 - Does not download the game, ModEngine, or mods; opens the Nexus page and installs the ZIP the user downloaded.
 
@@ -37,7 +37,7 @@ A small, Linux-native launcher that invokes Proton or Wine directly with the rig
 
 ## Evidence on Hand
 
-- README.md describes features and caveats. No screenshots, testimonials, or user counts exist; do not invent them.
+- README.md describes features and caveats. The pictures in `assets/screenshots/` show made-up data. No testimonials or user counts exist; do not invent them.
 
 ## Product Principles
 

@@ -1,8 +1,8 @@
 # Bonfire
 
-A small Dark Souls: Remastered mod launcher for Linux. Tauri 2 + Rust backend, static vanilla HTML/CSS/JS frontend, no JS build step. Ships as an AppImage.
+A small Dark Souls: Remastered mod launcher for Linux. A native Rust app whose window is drawn by [Rune](https://github.com/anomalyco/rune). Ships as a 15 MB AppImage.
 
-![Bonfire icon](assets/icon.png)
+![Bonfire ready to launch: mods on the left, setup on the right, Launch in the top-right corner](assets/screenshots/launcher.png)
 
 ## Features
 
@@ -81,6 +81,8 @@ Everything is in one window: the launch state and the Launch button on top, mods
 - The header says whether the game can launch and what will load. The flame and the **Launch** button are lit when it can, and grey when something blocks it. Each blocking problem gets a button that opens the setting to fix.
 - **Launch** (or `Ctrl+Enter`) is disabled while the game launched by Bonfire is still running. When it exits, the exit code and an **Open log** link appear in the header.
 
+![Two problems block the launch: the header has a button for each, and the text sits on the row that fixes it](assets/screenshots/problems.png)
+
 ### Mods
 
 - **Mods** lists the folders in `<game>/mods/`. Tick the ones to load. **Install ZIP…** unpacks a downloaded mod: folder mods go to `mods/<name>` and are turned on; archives that hold only DLLs go to `dllMods/`.
@@ -88,7 +90,11 @@ Everything is in one window: the launch state and the Launch button on top, mods
 
 ### Setup
 
-Each row shows its current value. Press **Change** to edit it in place. **Detect installs** fills in what it finds in your Steam libraries.
+Each row shows its current value. Press **Change** to edit it in place. **Detect installs** looks through your Steam libraries and fills in what is missing or broken; it leaves settings that work alone.
+
+| Choosing a Proton version | Gamescope settings |
+| --- | --- |
+| ![The Runtime row open, with a dropdown of Proton versions](assets/screenshots/proton-versions.png) | ![The Display row open, with the gamescope options](assets/screenshots/display-settings.png) |
 
 1. **Game** — pick the DSR folder. The executable defaults to `DarkSoulsRemastered.exe` and may stay relative.
 2. **Runtime** — Proton or Wine. Pick a detected install, or browse to the `proton` script (or its install folder) or a Wine binary. Detection covers Steam libraries, `compatibilitytools.d` in each Steam root, and the system-wide `/usr/share/steam/compatibilitytools.d` used by distro packages such as Arch's `proton-ge-custom`.
@@ -151,59 +157,59 @@ Only `.dll` files inside those two folders are touched. If a file with the same 
 
 ## Build
 
-Tauri 2 prerequisites on Arch Linux:
+You need Rust (built and tested with 1.100) and, for the AppImage, `mksquashfs`:
 
 ```sh
-sudo pacman -S --needed base-devel webkit2gtk-4.1 libappindicator-gtk3 librsvg pkgconf
+sudo pacman -S --needed base-devel squashfs-tools
 ```
 
-Then, with pnpm:
+Then:
 
 ```sh
-pnpm install
-pnpm dev      # development (tauri dev)
-pnpm build    # release binary + AppImage
+cargo run --release   # run it
+./package.sh          # build target/appimage/Bonfire-<version>-x86_64.AppImage
 ```
 
-Or with npm:
+An optimised build takes a few minutes. `package.sh` downloads the AppImage runtime once, from a pinned release, and checks its SHA-256 on every build.
+
+The AppImage carries no system libraries. It needs a glibc at least as new as the one on the machine that built it, and it draws with Vulkan (without a driver, on the CPU). Bonfire removes the AppImage's own variables from the environment of every program it starts, so Proton, Wine, gamescope and your browser run as if started from your desktop.
+
+Rune has no releases yet. `Cargo.toml` pins one commit of its `dev` branch: change it on purpose, then run the checks and look at the pictures again.
+
+### Checks
 
 ```sh
-npm install
-npm run dev
-npm run build
+cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
 ```
 
-The only bundle target is an AppImage, written to `src-tauri/target/release/bundle/appimage/`. The release binary also lands at `src-tauri/target/release/bonfire`.
+The tests click and type in the real window without opening one, against throwaway game folders.
 
-`pnpm build` sets `NO_STRIP=true`: on rolling distros such as Arch, the `strip` bundled with linuxdeploy cannot read newer system libraries and the AppImage step fails. The Bonfire binary itself is still stripped by Cargo's release profile.
-
-When running from the AppImage, Bonfire removes the AppImage's own library and data paths (`LD_LIBRARY_PATH`, `XDG_DATA_DIRS`, GTK/GIO/GStreamer module paths, and similar) from the environment of every program it starts, so Proton, Wine, gamescope and your browser load the system libraries.
-
-The frontend is plain files in `ui/` and is embedded via `frontendDist`; there is no Vite/React/npm frontend dependency and no dev server. `tauri dev` watches the Rust side; restart it after UI-only edits. `@tauri-apps/cli` is the only npm package.
-
-### Previewing the UI without building
+To look at a state without opening a window, render it to a PNG. The states are made up and listed in `src/scenes.rs`. This works in debug builds only:
 
 ```sh
-tools/preview/preview.sh            # ready
-tools/preview/preview.sh blocked    # also: ready, warn, noengine, unmodded, running, exited, many, empty
+cargo run -- --snap /tmp/bonfire.png --scene blocked --size 900x640
+assets/screenshots/render.sh   # the pictures in this README
 ```
-
-This copies `ui/` to a temporary folder with a fake backend (`tools/preview/mock.js`) and opens it in your browser. Buttons that need the real backend (file pickers, installs, launch) do nothing there. Browsers render slightly differently from the app's WebKitGTK window, so check the real app with `pnpm dev` before a release.
 
 ## Project layout
 
 ```
-ui/                        static UI (index.html, styles.css, app.js)
-ui/fonts/                  bundled Public Sans (SIL OFL, license alongside)
-src-tauri/src/settings.rs  persisted settings model
-src-tauri/src/detect.rs    Steam libraries, DSR, Proton/GE-Proton/Wine, compatdata
-src-tauri/src/launch.rs    validation, launch plans, Proton/Wine env, gamescope wrapper, spawn + logs
-src-tauri/src/modengine.rs modengine.toml generation, mods + DLL management
-src-tauri/src/install.rs   secure ZIP extraction, Mod Engine + mod installers
-src-tauri/src/host.rs      clean environment for child processes when running as an AppImage
-src-tauri/src/lib.rs       Tauri commands, running-game tracking and app setup
-assets/icon.svg            source icon
-tools/preview/             browser preview of ui/ with a fake backend
+src/main.rs        the window, and Ctrl+Enter
+src/state.rs       everything the window shows, and every action
+src/view.rs        header, Launch and the Mods pane
+src/setup.rs       the Setup pane
+src/parts.rs       colours, text styles, buttons, switches, fields
+src/fields.rs      the typed-in settings, and which control fixes which problem
+src/scenes.rs      made-up states for pictures and tests
+src/tests.rs       drives the window without opening it
+src/settings.rs    persisted settings
+src/detect.rs      Steam libraries, DSR, Proton/GE-Proton/Wine, compatdata
+src/launch.rs      validation, launch plans, Proton/Wine env, gamescope wrapper, spawn + logs
+src/modengine.rs   modengine.toml generation, mods + DLL management
+src/install.rs     secure ZIP extraction, Mod Engine + mod installers
+src/open.rs        opening folders, logs and links with the desktop's default apps
+src/host.rs        clean environment for child processes when running as an AppImage
+assets/fonts/      Public Sans (SIL OFL, license alongside)
 ```
 
 ## Caveats
@@ -221,7 +227,6 @@ tools/preview/             browser preview of ui/ with a fake backend
 - ZIP extraction rejects traversal paths and symlinks, caps the archive at 32 GiB, and refuses to overwrite `DarkSoulsRemastered.exe` or `start_protected_game.exe`. Installing Mod Engine skips `mods/`, `dllMods/`, and `InactiveDLLs/` from the archive so user mods are untouched; existing engine files require **Overwrite existing files**.
 - Mod installation refuses to replace an existing mod folder or DLL. Rename/remove the old one first.
 - Bonfire tracks the process it launched. With Proton, that is the `proton` script, which normally lives as long as the game. If the game keeps running after that process exits, Launch becomes available again.
-- A real DSR install was not present on the development machine, so end-to-end game launch is not claimed as tested here.
 
 ## References
 

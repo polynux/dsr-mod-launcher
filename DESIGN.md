@@ -8,46 +8,53 @@ One window that answers three questions in reading order: can the game launch, w
 2. **The Launch button is the readiness light.** Flame when a click will start the game, stone when it won't. Warnings don't dim it, because the game can still launch.
 3. **A problem is written where it gets fixed.** The header counts the blocking problems and offers one button for each. A warning stays on its row, except a missing Mod Engine, which the header also names. The sentence itself sits on the closed Setup row, and moves under the field once the row is open. It is never shown in both places at once.
 4. **Every closed row states its current value.** Opening a row is for changing it, never for finding out.
-5. **Separate with tone.** Mods sit on stone-1 and Setup on stone-2, both running to the window edge. No cards, no shadows. The only line sits under the header, where the lists scroll away.
+5. **Separate with tone.** Mods sit on `stone_1` and Setup on `stone_2`, both running to the window edge. No cards, no shadows. The only line sits under the header, where the lists scroll away.
 6. **Red text means the launch is blocked, or something failed.** Warnings use plain ink.
 
 ## Colour
 
-Wet stone, slightly green, plus the flame from the app icon.
+Wet stone, slightly green, plus the flame from the app icon. The values live in `palette()` in `src/parts.rs`.
 
 | Token | Value | Use |
 |---|---|---|
-| `--stone-1` | `#1a201e` | window, mods, an opened Setup row |
-| `--stone-2` | `#242c29` | Setup pane, inputs, mod row hover |
-| `--stone-3` | `#303a36` | Launch when it can't act, hover, header line |
-| `--stone-4` | `#414d48` | unlit flame, pressed buttons, scrollbar |
-| `--edge` | `#7c8a83` | control borders, disabled text |
-| `--moss` | `#b1beb6` | secondary text |
-| `--ink` | `#eef2ed` | primary text, checked boxes, primary buttons |
-| `--flame` | `#f0a848` | lit mark, Launch, focus ring |
-| `--flame-ink` | `#1d1509` | text on flame |
-| `--error` | `#ff9f8a` | blocking problems and failures |
+| `stone_1` | `#1a201e` | window, mods, an opened Setup row |
+| `stone_2` | `#242c29` | Setup pane, inputs, mod row hover |
+| `stone_3` | `#303a36` | Launch when it can't act, hover, header line |
+| `stone_4` | `#414d48` | unlit flame, pressed buttons, scrollbar |
+| `edge` | `#7c8a83` | control borders, disabled text |
+| `moss` | `#b1beb6` | secondary text |
+| `ink` | `#eef2ed` | primary text, checked boxes, primary buttons |
+| `flame` | `#f0a848` | lit mark, Launch, focus ring |
+| `flame_ink` | `#1d1509` | text on flame |
+| `error` | `#ff9f8a` | blocking problems and failures |
 
 ## Type
 
-Public Sans, one variable file, for everything except paths, flags and commands, which use the system monospace. Sizes: 34px Launch, 30px state, 21px pane titles, 17px mod names, 16px body, 14px help. Weights: 400 for reading, 550 for values and labels, 630 for headings. The bundled file covers Western European letters; others fall back to Noto Sans.
+Public Sans, one variable file, for everything except paths and commands, which use the system monospace. Sizes: 34px Launch, 30px state, 21px pane titles, 17px mod names, 16px body, 14px help. Weights: 400 for reading, 550 for values and labels, 630 for headings. The bundled file covers Western European letters; others fall back to Noto Sans.
 
 ## Layout
 
-A two-column grid shared by the header and the panes: the left column flexes, the right one is `--setup-width` (`clamp(430px, 44vw, 680px)`), so the Launch button caps the Setup column and fills the top-right corner of the window. The two panes scroll separately and the header never moves.
+A two-column grid shared by the header and the panes: the left column flexes, the right one is 44% of the window, between 430 and 680px, so the Launch button caps the Setup column and fills the top-right corner of the window. The two panes scroll separately and the header never moves.
 
 - **Below 860px** (tiled windows) everything stacks and the page scrolls. Launch becomes a full-width bar under the state, and it alone stays pinned.
 - **Below 560px** a Setup row puts its value under its name.
 
 ## Components
 
-- **Header:** the mark, a two-word state ("Bonfire lit", "Bonfire not lit"), then one sentence saying what will load or how much is left to fix. The last exit code and its log link sit here too.
-- **Mod and DLL rows:** the whole row is the label of its checkbox. Mod folder paths are left out, because they repeat the name. DLL rows show the folder the file is in, because the checkbox moves it.
-- **Setup rows:** `<details>` elements. `Change` becomes `Close`.
-- **Browse and Write now** sit on the label line, so a path gets the full width of the column.
-- **On/off** is always the same checkbox.
-- **Buttons:** outlined by default, underlined for small side actions, ink-filled when it is the next step (Detect installs with no game folder, the Mod Engine install when it is missing).
+- **Header:** the mark, a two-word state ("Bonfire lit", "Bonfire not lit"), then one sentence saying what will load or how much is left to fix. The last exit code and **Open log** sit here too.
+- **Mod and DLL rows:** the whole row is one checkbox. Mod folder paths are left out, because they repeat the name. DLL rows show the folder the file is in, because the checkbox moves it.
+- **Setup rows:** the whole row is one button. `Change` is drawn as a button so it looks clickable, and becomes `Close`.
+- **Browse, Write now and Copy** sit on the label line, so a path gets the full width of the column.
+- **On/off** is always the same checkbox. Two or three choices sit side by side; a longer list, such as Proton versions, is a dropdown that scrolls.
+- **Buttons:** stone with an edge by default, smaller for side actions, ink-filled when it is the next step (Detect installs with no game folder, the Mod Engine install when it is missing).
+- **Results** are written next to the button that caused them, never in a pop-up.
+
+## Feedback
+
+- Everything a click acts on shows the hand cursor, lights up on hover and changes again while pressed. A test checks the cursor over every control.
+- What is switched off shows the not-allowed cursor and loses its fill. What can't be clicked never reacts.
+- Keyboard focus is a flame-coloured ring. A focused text field also turns its border flame-coloured.
 
 ## Motion
 
-Only colour changes: the flame and the Launch button fade over 300 to 500ms, and not at all under reduced motion.
+Colours change quickly on hover and press. Nothing else moves.

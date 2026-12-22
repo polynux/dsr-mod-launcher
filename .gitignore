@@ -1,9 +1,4 @@
-node_modules/
-src-tauri/target/
-src-tauri/gen/
+target/
 *.log
 .DS_Store
-.impeccable/questions/
-.impeccable/review/
 .codegraph/
-native/target/
