@@ -1,6 +1,6 @@
 #!/bin/sh
 # Open the UI in your browser with a fake backend. No Rust build needed.
-# Usage: tools/preview/preview.sh [ready|warn|blocked|running|empty]
+# Usage: tools/preview/preview.sh [ready|warn|noengine|unmodded|blocked|running|exited|many|empty]
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)

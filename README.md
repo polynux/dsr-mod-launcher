@@ -70,34 +70,39 @@ WINEDLLOVERRIDES="dinput8=n,b" \
 
 With Steam integration off, the `Steam*` variables are omitted and `STEAM_COMPAT_CLIENT_INSTALL_PATH` falls back to the Proton install folder. Proton only uses that path to look for optional Steam client DLLs, so Steam does not need to exist.
 
-`steam -applaunch 570940` is deliberately not used: environment variables given to that command do not reliably reach the already-running Steam client's game process. If you want to launch from Steam, use the copyable launch-options string in the Launch card.
+`steam -applaunch 570940` is deliberately not used: environment variables given to that command do not reliably reach the already-running Steam client's game process. If you want to launch from Steam, copy the Steam launch options from **Command** in Setup.
 
 ## Using Bonfire
 
-Bonfire has two views. **Play** is the everyday screen: the launch status, the mods, and the Launch button. **Setup** holds everything you configure once. A first run with no game folder opens on Setup.
+Everything is in one window: the launch state and the Launch button on top, mods on the left, setup on the right.
 
-### Play
+### Launching
 
-- The flame shows whether the game can launch: grey when something blocks it, dim with warnings, lit when ready, bright while the game runs. Each blocking problem has a **Fix** link that jumps to the field in Setup.
-- **Launch** (or `Ctrl+Enter`) is disabled while the game launched by Bonfire is still running. When it exits, the exit code and an **Open log** button appear.
+- The header says whether the game can launch and what will load. The flame and the **Launch** button are lit when it can, and grey when something blocks it. Each blocking problem gets a button that opens the setting to fix.
+- **Launch** (or `Ctrl+Enter`) is disabled while the game launched by Bonfire is still running. When it exits, the exit code and an **Open log** link appear in the header.
+
+### Mods
+
 - **Mods** lists the folders in `<game>/mods/`. Tick the ones to load. **Install ZIP…** unpacks a downloaded mod: folder mods go to `mods/<name>` and are turned on; archives that hold only DLLs go to `dllMods/`.
-- **DLL mods** switches move each DLL between `dllMods/` (loaded) and `InactiveDLLs/` (parked).
+- **DLL mods** checkboxes move each DLL between `dllMods/` (loaded) and `InactiveDLLs/` (parked).
 
 ### Setup
 
-1. **Game** — pick the DSR folder, or press **Detect installs**. The executable defaults to `DarkSoulsRemastered.exe` and may stay relative.
+Each row shows its current value. Press **Change** to edit it in place. **Detect installs** fills in what it finds in your Steam libraries.
+
+1. **Game** — pick the DSR folder. The executable defaults to `DarkSoulsRemastered.exe` and may stay relative.
 2. **Runtime** — Proton or Wine. Pick a detected install, or browse to the `proton` script (or its install folder) or a Wine binary. Detection covers Steam libraries, `compatibilitytools.d` in each Steam root, and the system-wide `/usr/share/steam/compatibilitytools.d` used by distro packages such as Arch's `proton-ge-custom`.
    - **Proton prefix folder** is the `compatdata/570940` folder, not its `pfx` child. Proton creates `pfx` there on first launch. Any writable folder works for a custom prefix.
    - **Wine prefix folder** maps to `WINEPREFIX` in Wine mode. The default is `~/.local/share/bonfire/wineprefix`.
    - **Steam integration** is optional. When off, the Steam folder and app id are ignored and no `Steam*` variables are set. Proton still launches.
 3. **Mod Engine** — turn on **Load Simplified ModEngine 2** for the `dinput8=n,b` override and config generation. To install or update it, open the Nexus page, download the ZIP, then **Choose ZIP and install…**. Tick **Replace existing engine files** for updates. An existing `modengine.toml` is never replaced by the archive's copy; Bonfire regenerates it.
-4. **Gamescope** — optional wrapper around Proton or Wine:
+4. **Display** — optional gamescope wrapper around Proton or Wine:
    - **Output size** maps to `-W`/`-H`, **Game size** to `-w`/`-h`; leave both empty for gamescope's defaults.
    - **Frame cap** maps to `-r`; empty means off.
    - **Window** is windowed (no flag), borderless (`-b`) or fullscreen (`-f`).
    - **Keep the mouse inside the game** maps to `--force-grab-cursor`; **Grab the keyboard** to `-g`.
    - **Extra gamescope arguments** go before `--`, for example `--adaptive-sync --scaler fit`.
-5. **Advanced** — a custom loader for ME2 forks (it runs from its own folder), arguments, extra `WINEDLLOVERRIDES`, the full launch command, the Steam launch-options string, and buttons to open the logs and game folders.
+5. **Command** — a custom loader for ME2 forks (it runs from its own folder), arguments, extra `WINEDLLOVERRIDES`, the full launch command, the Steam launch-options string, and buttons to open the logs and game folders.
 
 Settings auto-save to:
 
@@ -180,7 +185,7 @@ The frontend is plain files in `ui/` and is embedded via `frontendDist`; there i
 
 ```sh
 tools/preview/preview.sh            # ready
-tools/preview/preview.sh blocked    # also: warn, running, empty
+tools/preview/preview.sh blocked    # also: ready, warn, noengine, unmodded, running, exited, many, empty
 ```
 
 This copies `ui/` to a temporary folder with a fake backend (`tools/preview/mock.js`) and opens it in your browser. Buttons that need the real backend (file pickers, installs, launch) do nothing there. Browsers render slightly differently from the app's WebKitGTK window, so check the real app with `pnpm dev` before a release.
@@ -189,7 +194,7 @@ This copies `ui/` to a temporary folder with a fake backend (`tools/preview/mock
 
 ```
 ui/                        static UI (index.html, styles.css, app.js)
-ui/fonts/                  bundled Alegreya and Alegreya Sans (SIL OFL, licenses alongside)
+ui/fonts/                  bundled Public Sans (SIL OFL, license alongside)
 src-tauri/src/settings.rs  persisted settings model
 src-tauri/src/detect.rs    Steam libraries, DSR, Proton/GE-Proton/Wine, compatdata
 src-tauri/src/launch.rs    validation, launch plans, Proton/Wine env, gamescope wrapper, spawn + logs

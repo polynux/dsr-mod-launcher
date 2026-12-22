@@ -39,6 +39,7 @@ const FIXES = [
   [/dinput8\.dll/i, "installModEngine", "Install Mod Engine"],
   [/mod engine config/i, "modengineConfig", "Fix the config file path"],
   [/compat-data/i, "compatData", "Choose the Proton prefix folder"],
+  [/proton prefix/i, "compatData", "Show the Proton prefix"],
   [/proton install/i, "protonPath", "Choose a Proton install"],
   [/wine binary/i, "protonPath", "Choose a Wine binary"],
   [/gamescope binary/i, "gamescopePath", "Choose the gamescope binary"],
@@ -302,11 +303,12 @@ function saveNow() {
 
 function render() {
   renderVisibility();
-  renderHearth();
+  renderState();
   renderMods();
   renderDlls();
+  renderSummaries();
   renderSetupStatus();
-  renderAdvanced();
+  renderCommand();
 }
 
 function isProton() {
@@ -354,102 +356,141 @@ function runtimeName(settings) {
   return name === "proton" ? basename(dirname(settings.protonPath)) || name : name;
 }
 
-function loadoutRows(settings) {
-  const proton = settings.runtime !== "wine";
+/** What each closed Setup row says about itself: the choice, then its details. */
+function summaries(settings) {
+  const validation = state.validation || {};
   const runtime = runtimeName(settings);
-  const rows = [
-    ["Runtime", runtime ? `${proton ? "Proton" : "Wine"}: ${runtime}` : "Not chosen", !runtime],
-  ];
+  const steam = settings.runtime === "wine" ? "" : settings.steamIntegration ? "Steam integration on" : "Steam integration off";
 
-  if (settings.useModEngine) {
-    const enabled = state.mods.filter((mod) => mod.enabled).length;
-    const dlls = state.dllMods.active?.length || 0;
-    let text = state.mods.length
-      ? `${enabled} of ${plural(state.mods.length, "mod")} on`
-      : "Mod Engine on, no mods yet";
-    if (dlls) text += `, ${plural(dlls, "DLL")}`;
-    rows.push(["Mods", text, false]);
-  } else {
-    rows.push(["Mods", "Off, game runs unmodded", true]);
-  }
+  let engine = "Off";
+  if (settings.useModEngine) engine = validation.gameDirExists && !validation.dinput8Present ? "On, but not installed" : "On";
 
+  let display = ["The game's own window", ""];
   if (settings.useGamescope) {
-    const size =
-      settings.gamescopeOutputWidth && settings.gamescopeOutputHeight
-        ? `${settings.gamescopeOutputWidth}×${settings.gamescopeOutputHeight}`
-        : "default size";
-    rows.push(["Display", `Gamescope, ${size}, ${settings.gamescopeScreen}`, false]);
-  } else {
-    rows.push(["Display", "Game window", true]);
+    const { gamescopeOutputWidth: width, gamescopeOutputHeight: height, gamescopeFps: fps } = settings;
+    const details = [width && height && `${width}×${height}`, settings.gamescopeScreen, fps && `${fps} fps cap`];
+    display = ["Gamescope", details.filter(Boolean).join(", ")];
   }
 
-  if (proton) {
-    rows.push(["Steam", settings.steamIntegration ? "Integration on" : "Integration off", !settings.steamIntegration]);
-  }
-  return rows;
+  const target =
+    settings.launchTarget === "bootstrap"
+      ? basename(settings.bootstrapExe) || "Custom loader"
+      : basename(settings.gameExe) || "DarkSoulsRemastered.exe";
+
+  return {
+    setGame: [basename(settings.gameDir) || "Not chosen", ""],
+    setRuntime: runtime ? [runtime, steam] : ["Not chosen", ""],
+    setEngine: [engine, ""],
+    setDisplay: display,
+    setCommand: [target, settings.args],
+  };
 }
 
-function renderHearth() {
-  const hearth = $("hearth");
-  const settings = state.settings;
-  const validation = state.validation || { errors: [], warnings: [] };
-  const errors = validation.errors || [];
-  const warnings = validation.warnings || [];
+function currentIssues() {
+  const { errors = [], warnings = [] } = state.validation || {};
+  return [
+    ...errors.map((text) => ({ text, kind: "error", ...fixFor(text) })),
+    ...warnings.map((text) => ({ text, kind: "warn", ...fixFor(text) })),
+  ];
+}
 
-  let heat = "cold";
-  let title = "Loading…";
-  let note = "";
-
-  if (!settings) {
-    title = "Loading…";
-  } else if (state.running) {
-    heat = "burning";
-    title = "The game is running";
-    note = `Started at ${formatTime(state.running.startedAt)}`;
-  } else if (state.launching) {
-    heat = "lit";
-    title = "Launching…";
-  } else if (errors.length) {
-    title = "Not ready yet";
-    note = errors.length === 1 ? "One thing to fix before launching." : `${errors.length} things to fix before launching.`;
-  } else if (warnings.length) {
-    heat = "smoulder";
-    title = "Ready, with warnings";
-  } else {
-    heat = "lit";
-    title = "Ready to launch";
+/**
+ * Each problem is written where it gets fixed: on the closed Setup row, and
+ * under the field itself once the row is open (CSS hides the row's copy).
+ */
+function renderSummaries() {
+  if (!state.settings) return;
+  const values = summaries(state.settings);
+  for (const [id, [choice, details]] of Object.entries(values)) {
+    $(`${id}Value`).replaceChildren(choice, details ? el("small", { text: details }) : "");
+    $(`${id}Issues`).replaceChildren();
   }
 
-  hearth.dataset.heat = heat;
-  $("hearthState").textContent = title;
-  $("hearthNote").textContent = note;
+  document.querySelectorAll(".field-issue").forEach((node) => node.remove());
+  for (const { text, kind, field } of currentIssues()) {
+    const target = field && $(field);
+    if (!target) continue;
+    const row = target.closest(".setting");
+    $(`${row.id}Issues`).append(el("span", { className: `issue is-${kind}` }, withCode(text)));
+    target
+      .closest(".field, .install-box")
+      .append(el("p", { className: `issue field-issue is-${kind}` }, withCode(text)));
+  }
+}
 
-  const loadout = $("loadout");
-  loadout.replaceChildren(
-    ...(settings ? loadoutRows(settings) : []).flatMap(([term, detail, off]) => [
-      el("dt", { text: term }),
-      el("dd", { text: detail, className: off ? "is-off" : "" }),
-    ])
-  );
+function modsSentence() {
+  if (!state.settings.useModEngine) return "Ready to launch without mods.";
+  const mods = state.mods.filter((mod) => mod.enabled).length;
+  const dlls = state.dllMods.active?.length || 0;
+  const loaded = [mods && plural(mods, "mod"), dlls && plural(dlls, "DLL")].filter(Boolean).join(" and ");
+  return loaded ? `Ready to launch with ${loaded}.` : "Ready to launch. No mods are turned on.";
+}
+
+function setText(id, children) {
+  const next = el("div", {}, children);
+  // Rewriting identical text would make screen readers announce it again.
+  if ($(id).textContent !== next.textContent) $(id).replaceChildren(...next.childNodes);
+}
+
+function fixButton({ field, label }) {
+  return el("button", { type: "button", className: "btn", text: label, onclick: () => goToField(field) });
+}
+
+function logButton(path) {
+  return el("button", { type: "button", className: "btn btn-link", text: "Open log", onclick: () => openPath(path) });
+}
+
+function renderState() {
+  const settings = state.settings;
+  if (!settings) return;
+
+  const issues = currentIssues();
+  const errors = issues.filter((issue) => issue.kind === "error");
+  const engineMissing = settings.useModEngine && issues.find((issue) => issue.field === "installModEngine");
+
+  let title = "Bonfire lit";
+  let note = modsSentence();
+  let actions = [];
+
+  if (state.running) {
+    title = "The game is running";
+    note = `Started at ${formatTime(state.running.startedAt)}, process ${state.running.pid}.`;
+    actions = [logButton(state.running.logPath)];
+  } else if (state.launching) {
+    title = "Launching…";
+    note = "Starting the game.";
+  } else if (errors.length) {
+    title = "Bonfire not lit";
+    // An error no field can fix has no button or row, so its text goes here.
+    const stuck = errors.filter((issue) => !issue.field).map((issue) => issue.text);
+    const count = errors.length === 1 ? "One thing" : `${errors.length} things`;
+    note = [`${count} to fix before you can launch.`, ...stuck].join(" ");
+    actions = errors.filter((issue) => issue.field).map(fixButton);
+  } else if (engineMissing) {
+    note = "Ready to launch, but mods won't load until Mod Engine is installed.";
+    actions = [fixButton(engineMissing)];
+  }
+
+  if (!state.running && !state.launching && state.lastExit) {
+    const { code, logPath } = state.lastExit;
+    const failed = code !== null && code !== 0;
+    actions.push(
+      el("p", { className: failed ? "last-run is-bad" : "last-run" }, [
+        code === null ? "The last run ended without an exit code. " : `The last run exited with code ${code}. `,
+        logButton(logPath),
+      ])
+    );
+  }
+
+  const blocked = errors.length > 0;
+  document.body.dataset.fire = state.running || !blocked ? "lit" : "cold";
+  setText("stateTitle", title);
+  setText("stateNote", withCode(note));
+  $("stateActions").replaceChildren(...actions);
 
   const button = $("launchButton");
-  button.disabled =
-    !settings || state.launching || state.busy || Boolean(state.running) || errors.length > 0;
+  button.disabled = state.launching || state.busy || Boolean(state.running) || blocked;
   $("launchLabel").textContent = state.running ? "Running" : state.launching ? "Launching…" : "Launch";
-  button.classList.toggle("is-busy", state.launching);
-
-  const issues = $("issues");
-  issues.replaceChildren(
-    ...errors.map((text) => issueRow(text, "error")),
-    ...warnings.map((text) => issueRow(text, "warn"))
-  );
-
-  renderSession();
-
-  const badge = $("setupBadge");
-  badge.hidden = errors.length === 0;
-  badge.textContent = String(errors.length);
-  badge.setAttribute("aria-label", `${plural(errors.length, "problem")} to fix`);
 }
 
 /** Backend messages mark code with backticks; render those spans as <code>. */
@@ -457,44 +498,6 @@ function withCode(text) {
   return String(text)
     .split("`")
     .map((part, index) => (index % 2 ? el("code", { text: part }) : part));
-}
-
-function issueRow(text, kind) {
-  const { field, label } = fixFor(text);
-  return el("div", { className: `issue is-${kind}` }, [
-    el("p", {}, withCode(text)),
-    field
-      ? el("button", {
-          type: "button",
-          className: "btn btn-link",
-          text: kind === "error" ? "Fix" : "Show",
-          "aria-label": label || "Show in Setup",
-          onclick: () => goToField(field),
-        })
-      : null,
-  ]);
-}
-
-function renderSession() {
-  const session = $("session");
-  const text = $("sessionText");
-  if (state.running) {
-    session.hidden = false;
-    text.replaceChildren("Process ", el("strong", { text: String(state.running.pid) }), " is writing to its log.");
-    $("openLog").dataset.path = state.running.logPath;
-  } else if (state.lastExit) {
-    session.hidden = false;
-    const { code, logPath } = state.lastExit;
-    const failed = code !== null && code !== 0;
-    text.replaceChildren(
-      code === null
-        ? "Last run ended without an exit code."
-        : el("span", { className: failed ? "is-bad" : "", text: `Last run exited with code ${code}.` })
-    );
-    $("openLog").dataset.path = logPath;
-  } else {
-    session.hidden = true;
-  }
 }
 
 /** Re-render a list, then put focus back on the control with the same key. */
@@ -522,6 +525,7 @@ function renderModList() {
   const enabled = state.mods.filter((mod) => mod.enabled).length;
 
   $("modCount").textContent = state.mods.length ? `${enabled} of ${state.mods.length} on` : "";
+  $("dllSection").hidden = !hasGame;
   $("installModZip").disabled = !hasGame || state.busy;
   $("refreshMods").disabled = !hasGame || state.busy;
   $("openModsFolder").disabled = !state.validation?.gameDirExists;
@@ -530,8 +534,7 @@ function renderModList() {
   if (!hasGame) {
     list.replaceChildren(
       el("li", { className: "empty" }, [
-        el("p", { text: "Choose the game folder to see your mods." }),
-        el("button", { type: "button", className: "btn", text: "Open Setup", onclick: () => goToField("gameDir") }),
+        el("p", { text: "Your mods show up here once Bonfire knows where the game is." }),
       ])
     );
     return;
@@ -545,7 +548,6 @@ function renderModList() {
           el("code", { text: "mods/" }),
           " and refresh.",
         ]),
-        el("button", { type: "button", className: "btn", text: "Install ZIP…", onclick: installModFromZip, disabled: state.busy }),
       ])
     );
     return;
@@ -554,15 +556,14 @@ function renderModList() {
   list.replaceChildren(
     ...state.mods.map((mod) =>
       el("li", {}, [
-        el("label", { className: "mod" }, [
+        el("label", { className: "item", title: mod.path }, [
           el("input", {
             type: "checkbox",
             checked: mod.enabled,
             dataset: { mod: mod.path },
             onchange: (event) => toggleMod(mod.path, event.target.checked),
           }),
-          el("span", { className: "mod-name", text: mod.name }),
-          el("span", { className: "mod-path", text: mod.path }),
+          el("span", { className: "item-name", text: mod.name }),
         ]),
       ])
     )
@@ -578,27 +579,24 @@ function renderDllList() {
 
   if (!all.length) {
     list.replaceChildren(
-      el("li", { className: "empty is-small", text: "No DLL mods. ZIPs that contain only DLLs are installed here." })
+      el("li", { className: "empty", text: "No DLL mods. ZIPs that contain only DLLs are installed here." })
     );
     return;
   }
 
   list.replaceChildren(
     ...all.map((file) =>
-      el("li", { className: `dll${file.active ? "" : " is-inactive"}` }, [
-        el("span", { className: "dll-name", title: file.path, text: file.name }),
-        el("label", { className: "switch" }, [
+      el("li", {}, [
+        el("label", { className: "item", title: file.path }, [
           el("input", {
             type: "checkbox",
-            role: "switch",
             checked: file.active,
             // The path changes when the file moves; the name doesn't.
             dataset: { dll: file.name },
-            "aria-label": `${file.name} active`,
             onchange: (event) => toggleDll(file.path, event.target.checked),
           }),
-          el("span", { className: "switch-track", "aria-hidden": "true" }),
-          el("span", { text: file.active ? "Active" : "Inactive" }),
+          el("span", { className: "item-name", text: file.name }),
+          el("span", { className: "item-place", text: file.active ? "dllMods/" : "InactiveDLLs/" }),
         ]),
       ])
     )
@@ -623,21 +621,29 @@ function renderSetupStatus() {
   else if (validation.gamescopeAvailable) setStatus("gamescopeStatus", "Gamescope found.", "ok");
   else setStatus("gamescopeStatus", "Gamescope not found. Install it, or set the binary path.", "error");
 
+  // The problem itself is already written under the field.
+  const issues = currentIssues();
+  const reported = new Set(issues.map((issue) => issue.field));
+  if (reported.has("gameDir")) setStatus("gameDirStatus", "");
+  if (reported.has("installModEngine")) setStatus("engineStatus", "");
+  if (reported.has("gamescopePath")) setStatus("gamescopeStatus", "");
+
   const hasGame = Boolean(settings?.gameDir);
+  $("detectButton").classList.toggle("btn-primary", !hasGame);
   $("installModEngine").disabled = !hasGame || state.busy;
+  $("installModEngine").classList.toggle("btn-primary", !validation.dinput8Present);
   $("installModEngine").textContent = validation.dinput8Present ? "Choose ZIP and reinstall…" : "Choose ZIP and install…";
   $("writeConfig").disabled = !hasGame;
   $("openGameFolder").disabled = !validation.gameDirExists;
   $("openLogsFolder").disabled = !state.logDir;
 
-  const errors = validation.errors || [];
   for (const id of TEXT_FIELDS) {
-    const invalid = errors.some((message) => fixFor(message).field === id);
+    const invalid = issues.some((issue) => issue.kind === "error" && issue.field === id);
     $(id).setAttribute("aria-invalid", invalid ? "true" : "false");
   }
 }
 
-function renderAdvanced() {
+function renderCommand() {
   const validation = state.validation || {};
   $("commandPreview").textContent = validation.command || "Fill in the setup to see the command.";
   $("effectiveOverride").textContent = validation.effectiveDllOverrides || "none";
@@ -673,42 +679,15 @@ function populateRuntimeSelect() {
 
 /* ── Navigation ────────────────────────────────────────────── */
 
-function showView(name, { focus = false } = {}) {
-  const play = name === "play";
-  $("tabPlay").setAttribute("aria-selected", String(play));
-  $("tabSetup").setAttribute("aria-selected", String(!play));
-  $("tabPlay").tabIndex = play ? 0 : -1;
-  $("tabSetup").tabIndex = play ? -1 : 0;
-  $("viewPlay").hidden = !play;
-  $("viewSetup").hidden = play;
-  if (focus) (play ? $("tabPlay") : $("tabSetup")).focus();
-  window.scrollTo({ top: 0 });
-}
-
 function goToField(id) {
-  showView("setup");
   const field = $(id);
-  if (!field) return;
+  const row = field?.closest(".setting");
+  if (!row) return;
+  row.open = true;
   requestAnimationFrame(() => {
     (field.closest(".field") || field).scrollIntoView({ block: "center" });
     field.focus({ preventScroll: true });
   });
-}
-
-function watchSetupSections() {
-  const links = [...document.querySelectorAll(".setup-nav a")];
-  const observer = new IntersectionObserver(
-    (entries) => {
-      const visible = entries.filter((entry) => entry.isIntersecting);
-      if (!visible.length) return;
-      const top = visible.sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top)[0];
-      for (const link of links) {
-        link.setAttribute("aria-current", String(link.hash === `#${top.target.id}`));
-      }
-    },
-    { rootMargin: "-80px 0px -55% 0px" }
-  );
-  document.querySelectorAll(".setup-section").forEach((section) => observer.observe(section));
 }
 
 /* ── Actions ───────────────────────────────────────────────── */
@@ -897,7 +876,7 @@ async function launchGame() {
   if (state.launching || state.running || state.busy || !state.settings) return;
   // Claimed before any await so a second Ctrl+Enter can't start another launch.
   state.launching = true;
-  renderHearth();
+  renderState();
   try {
     // Ctrl+Enter can arrive before the debounced save; validate the current form.
     if (saveTimer && !(await saveNow())) return;
@@ -929,7 +908,7 @@ async function launchGame() {
     toast(`Launch failed: ${errText(error)}`, true);
   } finally {
     state.launching = false;
-    renderHearth();
+    renderState();
   }
 }
 
@@ -940,7 +919,7 @@ function onGameExited(payload) {
     code: payload?.code ?? null,
     logPath: payload?.logPath || "",
   };
-  renderHearth();
+  renderState();
   const code = state.lastExit.code;
   if (code !== null && code !== 0) toast(`The game exited with code ${code}. Check the log.`, true);
 }
@@ -985,21 +964,7 @@ async function copyText(text, done) {
 
 /* ── Wiring ────────────────────────────────────────────────── */
 
-function bindTabs() {
-  const tabs = [$("tabPlay"), $("tabSetup")];
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => showView(index === 0 ? "play" : "setup"));
-    tab.addEventListener("keydown", (event) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      event.preventDefault();
-      showView(index === 0 ? "setup" : "play", { focus: true });
-    });
-  });
-}
-
 function bindEvents() {
-  bindTabs();
-
   TEXT_FIELDS.forEach((id) => $(id).addEventListener("input", scheduleSave));
   TOGGLES.forEach((id) => $(id).addEventListener("change", scheduleSave));
   document
@@ -1034,7 +999,6 @@ function bindEvents() {
     $("useModEngine").checked = true;
     saveNow();
   });
-  $("openLog").addEventListener("click", (event) => openPath(event.currentTarget.dataset.path));
   $("openLogsFolder").addEventListener("click", () => openPath(state.logDir));
   $("openGameFolder").addEventListener("click", async () => {
     if (saveTimer && !(await saveNow())) return;
@@ -1060,11 +1024,10 @@ function bindEvents() {
 
 async function boot() {
   bindEvents();
-  watchSetupSections();
 
   if (!tauri?.core?.invoke) {
     setSaveState("Backend unavailable", true);
-    $("hearthState").textContent = "Open Bonfire from the app";
+    setText("stateNote", "Open this window from the Bonfire app.");
     return;
   }
 
@@ -1078,11 +1041,10 @@ async function boot() {
     applyWorkspace(payload.workspace, true);
     populateRuntimeSelect();
     setSaveState("All changes saved");
-    if (!state.settings?.gameDir) showView("setup");
   } catch (error) {
     setSaveState("Couldn't load settings", true);
-    $("hearthState").textContent = "Settings didn't load";
-    $("hearthNote").textContent = errText(error);
+    setText("stateTitle", "Settings didn't load");
+    setText("stateNote", errText(error));
   }
 }
 
