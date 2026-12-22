@@ -681,3 +681,24 @@ fn closed_rows_are_read_out_in_full() {
         assert!(name.contains(part), "{name}");
     }
 }
+
+/// A field in error is described by its problem, wherever that is written.
+#[test]
+fn fields_are_described_by_their_problems() {
+    let temp = TempDir::new().unwrap();
+    let mut state = Bonfire::load(temp.path().into());
+    scene("blocked-open")(&mut state);
+    let rt = window(state, (1180.0, 8000.0));
+    let tree = rt.accessibility_tree();
+    for (key, problem) in [
+        ("runtime-path", "Choose a Proton install"),
+        ("output-width", "Gamescope output resolution"),
+        ("output-height", "Gamescope output resolution"),
+        ("args", "missing closing quote"),
+    ] {
+        let mut nodes = tree.nodes.iter();
+        let field = nodes.find(|(_, node)| node.author_id() == Some(key));
+        let description = field.unwrap().1.description().unwrap_or("");
+        assert!(description.contains(problem), "{key}: {description:?}");
+    }
+}

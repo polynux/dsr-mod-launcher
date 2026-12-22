@@ -30,7 +30,7 @@ cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linu
     while IFS="$(printf '\t')" read -r name manifest; do
         folder=${manifest%/Cargo.toml}
         # Rune's crates keep theirs at the top of its repository.
-        case $folder in */git/checkouts/*/crates/*) folder=${folder%/crates/*} ;; esac
+        case $folder in */git/checkouts/*/crates/*) name=Rune folder=${folder%/crates/*} ;; esac
         for file in "$folder"/LICEN[CS]E* "$folder"/COPYING* "$folder"/NOTICE* "$folder"/THIRD_PARTY*; do
             [ -f "$file" ] || continue
             case " $seen " in *" $file "*) continue ;; esac
@@ -39,7 +39,7 @@ cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linu
             cat "$file"
         done
     done > "$out/THIRD-PARTY-LICENSES.txt"
-grep -q '^===== rune' "$out/THIRD-PARTY-LICENSES.txt"
+grep -q '^===== Rune: LICENSE' "$out/THIRD-PARTY-LICENSES.txt"
 install -Dm644 "$out/THIRD-PARTY-LICENSES.txt" \
     "$dir/usr/share/licenses/bonfire/THIRD-PARTY-LICENSES.txt"
 install -Dm644 assets/icon-256.png \
