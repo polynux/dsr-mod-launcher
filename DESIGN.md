@@ -6,7 +6,7 @@ One window that answers three questions in reading order: can the game launch, w
 
 1. **The flame colour belongs to the mark and the Launch button.** Focus rings and the text caret borrow it as thin lines. Everything else that is "on" or primary is filled with ink. If a second flame-coloured block appears, it is wrong.
 2. **The Launch button is the readiness light.** Flame when a click will start the game, stone when it won't. Warnings don't dim it, because the game can still launch.
-3. **A problem is written where it gets fixed.** The header counts the problems and offers one button for each. The sentence itself sits on the closed Setup row, and moves under the field once the row is open. It is never shown in both places at once.
+3. **A problem is written where it gets fixed.** The header counts the blocking problems and offers one button for each. A warning stays on its row, except a missing Mod Engine, which the header also names. The sentence itself sits on the closed Setup row, and moves under the field once the row is open. It is never shown in both places at once.
 4. **Every closed row states its current value.** Opening a row is for changing it, never for finding out.
 5. **Separate with tone.** Mods sit on stone-1 and Setup on stone-2, both running to the window edge. No cards, no shadows. The only line sits under the header, where the lists scroll away.
 6. **Red text means the launch is blocked, or something failed.** Warnings use plain ink.
@@ -36,8 +36,8 @@ Public Sans, one variable file, for everything except paths, flags and commands,
 
 A two-column grid shared by the header and the panes: the left column flexes, the right one is `--setup-width` (`clamp(430px, 44vw, 680px)`), so the Launch button caps the Setup column and fills the top-right corner of the window. The two panes scroll separately and the header never moves.
 
-- **Below 860px** (tiled windows) the panes stack and the page scrolls under a sticky header.
-- **Below 560px** the Launch button takes a full-width row under the state.
+- **Below 860px** (tiled windows) everything stacks and the page scrolls. Launch becomes a full-width bar under the state, and it alone stays pinned.
+- **Below 560px** a Setup row puts its value under its name.
 
 ## Components
 

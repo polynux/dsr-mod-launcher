@@ -48,7 +48,7 @@ const FIXES = [
   [/frame rate/i, "gamescopeFps", "Fix the frame cap"],
   [/extra gamescope/i, "gamescopeExtraArgs", "Fix the extra gamescope arguments"],
   [/parse arguments|%command%/i, "gameArgs", "Fix the arguments"],
-  [/steam root|steam integration/i, "steamIntegration", "Check Steam integration"],
+  [/steam root/i, "steamRoot", "Choose the Steam folder"],
   [/launch target|executable to launch/i, "launchTarget", "Choose the executable"],
   [/game folder/i, "gameDir", "Choose the game folder"],
 ];
@@ -406,15 +406,23 @@ function renderSummaries() {
     $(`${id}Issues`).replaceChildren();
   }
 
-  document.querySelectorAll(".field-issue").forEach((node) => node.remove());
-  for (const { text, kind, field } of currentIssues()) {
+  document.querySelectorAll(".field-issue").forEach((node) => {
+    const target = $(node.dataset.for);
+    const ids = (target.getAttribute("aria-describedby") || "").split(" ").filter((id) => id && id !== node.id);
+    if (ids.length) target.setAttribute("aria-describedby", ids.join(" "));
+    else target.removeAttribute("aria-describedby");
+    node.remove();
+  });
+  for (const [index, { text, kind, field }] of currentIssues().entries()) {
     const target = field && $(field);
     if (!target) continue;
     const row = target.closest(".setting");
     $(`${row.id}Issues`).append(el("span", { className: `issue is-${kind}` }, withCode(text)));
+    const id = `fieldIssue${index}`;
     target
       .closest(".field, .install-box")
-      .append(el("p", { className: `issue field-issue is-${kind}` }, withCode(text)));
+      .append(el("p", { id, className: `issue field-issue is-${kind}`, dataset: { for: field } }, withCode(text)));
+    target.setAttribute("aria-describedby", `${target.getAttribute("aria-describedby") || ""} ${id}`.trim());
   }
 }
 
@@ -748,7 +756,7 @@ function installModFromZip() {
       const installed = result.install;
       const where = installed.kind === "dll" ? "dllMods/" : `${installed.path}/`;
       const summary = `Installed ${installed.name} into ${where} (${plural(installed.files, "file")}, ${formatBytes(installed.bytes)}).`;
-      setStatus("modStatus", result.warning ? `${summary} ${result.warning}` : summary, result.warning ? "error" : "ok");
+      setStatus("modStatus", result.warning ? `${summary} ${result.warning}` : summary, result.warning ? "warn" : "ok");
     } catch (error) {
       setStatus("modStatus", `Couldn't install ${basename(archive)}: ${errText(error)}`, "error");
     }
@@ -784,7 +792,7 @@ function installModEngine() {
       const installed = result.install;
       let message = `Installed ${plural(installed.files, "file")} (${formatBytes(installed.bytes)}).`;
       if (result.warning) message += ` ${result.warning}`;
-      setStatus("modengineInstallStatus", message, result.warning ? "error" : "ok");
+      setStatus("modengineInstallStatus", message, result.warning ? "warn" : "ok");
     } catch (error) {
       setStatus("modengineInstallStatus", errText(error), "error");
     }
