@@ -2,6 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+mod fields;
+mod parts;
+mod scenes;
+mod setup;
 mod state;
 mod view;
 
@@ -12,11 +16,16 @@ mod detect;
 #[path = "../../src-tauri/src/host.rs"]
 mod host;
 #[allow(dead_code)]
+#[path = "../../src-tauri/src/install.rs"]
+mod install;
+#[allow(dead_code)]
 #[path = "../../src-tauri/src/launch.rs"]
 mod launch;
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/modengine.rs"]
 mod modengine;
+#[path = "../../src-tauri/src/open.rs"]
+mod open;
 #[allow(
     dead_code,
     clippy::derivable_impls,
@@ -53,7 +62,7 @@ fn spec() -> AppSpec<Bonfire> {
         min_size: Some((360.0, 420.0)),
         fonts: &[include_bytes!("../fonts/public-sans.ttf")],
         families: ("Public Sans", "ui-monospace"),
-        scenes: state::SCENES,
+        scenes: scenes::SCENES,
         ..AppSpec::without_init("Bonfire", (1180.0, 860.0), view::view)
     }
 }
@@ -65,6 +74,7 @@ fn main() {
         .init(move || {
             let mut state = Bonfire::load(config_dir());
             state.handle = Some(handle);
+            state.find_runtimes();
             state
         })
         .on_key_capture(on_key)

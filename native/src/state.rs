@@ -1,11 +1,16 @@
 //! What the window shows, and everything a click can do to it.
 
-use crate::detect;
+use crate::detect::{self, Detections, RuntimeInstall};
+use crate::fields::{Field, Fix, Issue, Pick, Row};
+use crate::install::{self, EngineInstall, ModInstall, ModInstallKind};
 use crate::launch::{self, Validation};
 use crate::modengine::{self, DllMods, ModInfo};
-use crate::settings::{Settings, expand_tilde};
+use crate::open;
+use crate::settings::{RuntimeKind, Settings, expand_tilde};
 use rune::{AppHandle, FileDialogOptions, FileDialogResult, TextEdit, Tx};
 use std::path::{Path, PathBuf};
+
+pub const NEXUS_URL: &str = "https://www.nexusmods.com/darksoulsremastered/mods/766?tab=files";
 
 pub struct Running {
     pub pid: u32,
@@ -17,36 +22,49 @@ pub struct Exit {
     pub log: String,
 }
 
-/// The Setup rows, in order. Only `Game` can be edited in this prototype.
+/// Places that report how the last action there went.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Row {
-    Game,
-    Runtime,
-    ModEngine,
-    Display,
+pub enum Spot {
+    Mods,
+    Setup,
+    Engine,
+    EngineConfig,
     Command,
 }
 
-pub struct Issue {
+const SPOTS: usize = 5;
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Message {
     pub text: String,
-    pub blocking: bool,
-    pub row: Row,
+    pub failed: bool,
 }
 
 pub struct Bonfire {
     pub settings: Settings,
+    /// What settings.json holds.
+    saved: Settings,
     config_dir: PathBuf,
     pub mods: Vec<ModInfo>,
     pub dlls: DllMods,
     pub validation: Validation,
-    pub game_dir: TextEdit,
-    pub game_exe: TextEdit,
-    pub game_open: bool,
+    /// Detected Proton and Wine installs.
+    pub runtimes: Vec<RuntimeInstall>,
+    /// One editor per `Field`, in the order of `Field::ALL`.
+    edits: Vec<TextEdit>,
+    /// The Setup rows that are open.
+    pub open: Vec<Row>,
+    /// Whether installing Mod Engine may replace its existing files.
+    pub overwrite_engine: bool,
+    /// An install or a detection is under way.
+    pub busy: bool,
     pub running: Option<Running>,
     pub last_exit: Option<Exit>,
-    /// The last action that failed.
+    /// Why the last launch or save failed.
     pub error: Option<String>,
-    /// Reaches the window from the thread that waits for the game.
+    messages: [Option<Message>; SPOTS],
+    /// Reaches the window from other threads. Without it, as in the tests, slow
+    /// work runs in place.
     pub handle: Option<AppHandle<Bonfire>>,
 }
 
@@ -59,19 +77,29 @@ impl Bonfire {
             detect::apply_defaults(&mut settings);
         }
         let mut state = Self {
-            game_dir: TextEdit::new(settings.game_dir.clone()),
-            game_exe: TextEdit::new(settings.game_exe.clone()),
+            saved: settings.clone(),
             settings,
             config_dir,
             mods: Vec::new(),
             dlls: DllMods::default(),
             validation: Validation::default(),
-            game_open: false,
+            runtimes: Vec::new(),
+            edits: Vec::new(),
+            open: Vec::new(),
+            overwrite_engine: false,
+            busy: false,
             running: None,
             last_exit: None,
             error: None,
+            messages: [const { None }; SPOTS],
             handle: None,
         };
+        // The logs folder exists up front so "Open logs folder" works before a launch.
+        let _ = std::fs::create_dir_all(state.config_dir.join("logs"));
+        if first_run {
+            state.save();
+        }
+        state.sync_edits();
         state.refresh();
         state
     }
@@ -83,41 +111,368 @@ impl Bonfire {
         self.validation = launch::validate(&self.settings);
     }
 
-    pub fn save(&mut self) {
+    pub fn save(&mut self) -> bool {
         self.error = self.settings.save(&self.config_dir).err();
+        if self.error.is_none() {
+            self.mark_saved();
+        }
+        self.error.is_none()
     }
 
-    /// Take over what was typed in the Game row. Saving waits for the field to lose focus.
-    pub fn fields_changed(&mut self) {
-        self.settings.game_dir = self.game_dir.text.trim().to_string();
-        self.settings.game_exe = self.game_exe.text.trim().to_string();
+    pub fn mark_saved(&mut self) {
+        self.saved = self.settings.clone();
+    }
+
+    pub fn is_saved(&self) -> bool {
+        self.saved == self.settings
+    }
+
+    /// Change a setting from a switch or a choice: saved and checked at once.
+    pub fn change(&mut self, change: impl FnOnce(&mut Settings)) {
+        change(&mut self.settings);
+        self.save();
         self.refresh();
+    }
+
+    /* ── Text fields ───────────────────────────────────────── */
+
+    pub fn edit(&self, field: Field) -> &TextEdit {
+        &self.edits[field as usize]
+    }
+
+    pub fn edit_mut(&mut self, field: Field) -> &mut TextEdit {
+        &mut self.edits[field as usize]
+    }
+
+    /// Fill the text fields from the settings.
+    pub fn sync_edits(&mut self) {
+        self.edits = Field::ALL
+            .iter()
+            .map(|field| TextEdit::new(field.read(&self.settings)))
+            .collect();
+    }
+
+    /// Take over what was typed. Saving waits until the field loses focus.
+    pub fn typed(&mut self, field: Field) {
+        let edit = &mut self.edits[field as usize];
+        if field.is_number() {
+            edit.text.retain(|c| c.is_ascii_digit());
+        }
+        let text = edit.text.clone();
+        field.write(&mut self.settings, &text);
+        self.refresh();
+    }
+
+    pub fn choose_runtime(&mut self, path: &str) {
+        self.set_field(Field::RuntimePath, path);
+        self.save();
+        self.refresh();
+    }
+
+    fn set_field(&mut self, field: Field, value: &str) {
+        field.write(&mut self.settings, value);
+        self.edits[field as usize] = TextEdit::new(value);
+    }
+
+    pub fn picked(&mut self, field: Field, picked: FileDialogResult) {
+        let path = match picked {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(error) => {
+                self.error = Some(format!("The file picker didn't open: {}", error.0));
+                return;
+            }
+        };
+        // Kept relative when it sits in the game folder, so moving the game doesn't break it.
+        let game = expand_tilde(&self.settings.game_dir);
+        let shown: &Path = match field.pick() {
+            Some(Pick::Exe) => path.strip_prefix(&game).unwrap_or(&path),
+            _ => &path,
+        };
+        self.set_field(field, &shown.to_string_lossy());
+        self.save();
+        self.refresh();
+    }
+
+    /* ── Setup rows, problems and messages ─────────────────── */
+
+    pub fn is_open(&self, row: Row) -> bool {
+        self.open.contains(&row)
+    }
+
+    pub fn toggle_row(&mut self, row: Row) {
+        if self.is_open(row) {
+            self.open.retain(|open| *open != row);
+        } else {
+            self.open.push(row);
+        }
+    }
+
+    pub fn issues(&self) -> Vec<Issue> {
+        let issue = |blocking| move |text: &String| Issue::new(text, blocking, &self.settings);
+        let errors = self.validation.errors.iter().map(issue(true));
+        let warnings = self.validation.warnings.iter().map(issue(false));
+        errors.chain(warnings).collect()
+    }
+
+    pub fn message(&self, spot: Spot) -> Option<&Message> {
+        self.messages[spot as usize].as_ref()
+    }
+
+    pub fn say(&mut self, spot: Spot, text: impl Into<String>) {
+        self.report(spot, Ok(text.into()));
+    }
+
+    fn report(&mut self, spot: Spot, result: Result<String, String>) {
+        let failed = result.is_err();
+        let (Ok(text) | Err(text)) = result;
+        self.messages[spot as usize] = Some(Message { text, failed });
+    }
+
+    /* ── Mods ──────────────────────────────────────────────── */
+
+    pub fn has_game(&self) -> bool {
+        !self.settings.game_dir.is_empty()
     }
 
     pub fn toggle_mod(&mut self, path: &str) {
-        let enabled = &mut self.settings.enabled_mods;
-        if let Some(index) = enabled.iter().position(|entry| entry == path) {
-            enabled.remove(index);
-        } else {
-            enabled.push(path.to_string());
-            enabled.sort();
-        }
-        self.save();
-        self.refresh();
+        self.change(|settings| {
+            let enabled = &mut settings.enabled_mods;
+            if let Some(index) = enabled.iter().position(|entry| entry == path) {
+                enabled.remove(index);
+            } else {
+                enabled.push(path.to_string());
+                enabled.sort();
+            }
+        });
     }
 
     pub fn toggle_dll(&mut self, path: &str, active: bool) {
-        self.error = modengine::set_dll_active(&self.settings.game_dir, path, active).err();
+        let name = crate::fields::file_name(path).to_string();
+        let folder = if active { "dllMods/" } else { "InactiveDLLs/" };
+        let moved = modengine::set_dll_active(&self.settings.game_dir, path, active)
+            .map(|()| format!("{name} moved to {folder}."));
+        self.report(Spot::Mods, moved);
         self.refresh();
     }
 
-    pub fn launch(&mut self) {
-        if self.running.is_some() {
+    pub fn refresh_mods(&mut self) {
+        self.refresh();
+        self.say(Spot::Mods, "Mod list refreshed.");
+    }
+
+    /* ── Slow work ─────────────────────────────────────────── */
+
+    /// Run `work` off the window's thread, then `done` on it.
+    fn background<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Bonfire, T) + Send + 'static,
+    ) {
+        let Some(handle) = self.handle.clone() else {
+            return done(self, work());
+        };
+        let started = rune::task::spawn("bonfire", move || {
+            let result = work();
+            handle.update(move |state, _| done(state, result));
+        });
+        if let Err(error) = started {
+            self.busy = false;
+            self.error = Some(format!("Could not start the work: {error}"));
+        }
+    }
+
+    /// `background` work that blocks launching and other such work meanwhile.
+    fn exclusive<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce() -> T + Send + 'static,
+        done: impl FnOnce(&mut Bonfire, T) + Send + 'static,
+    ) {
+        self.busy = true;
+        self.background(work, |state, result| {
+            state.busy = false;
+            done(state, result);
+        });
+    }
+
+    pub fn install_mod(&mut self, archive: PathBuf) {
+        if self.busy || !self.has_game() || !self.save() {
             return;
+        }
+        let name = file_label(&archive);
+        self.say(Spot::Mods, format!("Installing {name}…"));
+        let game = self.settings.game_dir.clone();
+        self.exclusive(
+            move || install::install_mod_zip(&game, &archive),
+            move |state, result| {
+                let report = result
+                    .map(|installed| state.mod_installed(&installed))
+                    .map_err(|error| format!("Couldn't install {name}: {error}"));
+                state.report(Spot::Mods, report);
+            },
+        );
+    }
+
+    fn mod_installed(&mut self, installed: &ModInstall) -> String {
+        let folder = installed.kind == ModInstallKind::Folder;
+        if folder && !self.settings.enabled_mods.contains(&installed.path) {
+            self.settings.enabled_mods.push(installed.path.clone());
+            self.settings.enabled_mods.sort();
         }
         self.save();
         self.refresh();
-        if self.error.is_some() || !self.validation.errors.is_empty() {
+
+        let place = if folder { &installed.path } else { "dllMods" };
+        let done = format!(
+            "Installed {} into {place}/ ({}).",
+            installed.name,
+            size_label(installed.files, installed.bytes)
+        );
+        if !self.settings.use_mod_engine {
+            format!("{done} Mod Engine is off, so it won't load.")
+        } else if folder && let Err(error) = modengine::write_config(&self.settings) {
+            format!("{done} The Mod Engine config was not written: {error}")
+        } else {
+            done
+        }
+    }
+
+    pub fn install_engine(&mut self, archive: PathBuf) {
+        if self.busy || !self.has_game() || !self.save() {
+            return;
+        }
+        let name = file_label(&archive);
+        self.say(Spot::Engine, format!("Extracting {name}…"));
+        let game = self.settings.game_dir.clone();
+        let overwrite = self.overwrite_engine;
+        self.exclusive(
+            move || install::install_modengine_zip(&game, &archive, overwrite),
+            |state, result| {
+                let report = result.map(|installed| state.engine_installed(&installed));
+                state.report(Spot::Engine, report);
+            },
+        );
+    }
+
+    fn engine_installed(&mut self, installed: &EngineInstall) -> String {
+        self.change(|settings| settings.use_mod_engine = true);
+        let mut done = format!(
+            "Installed {}.",
+            size_label(installed.files, installed.bytes)
+        );
+        if !installed.dinput8_present {
+            done += " The archive did not contain dinput8.dll, so Mod Engine will not load.";
+        }
+        // Bonfire owns modengine.toml: regenerate it so it lists the mods/ folders.
+        if let Err(error) = modengine::write_config(&self.settings) {
+            done += &format!(" The Mod Engine config was not written: {error}");
+        }
+        done
+    }
+
+    pub fn write_engine_config(&mut self) {
+        self.save();
+        let written = modengine::write_config(&self.settings).map(|path| format!("Wrote {path}"));
+        self.report(Spot::EngineConfig, written);
+    }
+
+    /// List the Proton and Wine installs without changing any setting.
+    pub fn find_runtimes(&mut self) {
+        let settings = self.settings.clone();
+        self.background(
+            move || detect::detect(&settings).runtimes,
+            |state, runtimes| state.runtimes = runtimes,
+        );
+    }
+
+    pub fn detect(&mut self) {
+        if self.busy {
+            return;
+        }
+        self.say(Spot::Setup, "Detecting…");
+        let settings = self.settings.clone();
+        self.exclusive(move || detect::detect(&settings), Self::detected);
+    }
+
+    /// Fill in what is missing or broken; never replace a value that works.
+    pub fn detected(&mut self, found: Detections) {
+        let mut filled = Vec::new();
+        let mut fill = |state: &mut Bonfire, field: Field, value: Option<&String>, name| {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                state.set_field(field, value);
+                filled.push(name);
+            }
+        };
+
+        if !self.validation.game_dir_exists {
+            fill(self, Field::GameDir, found.game_dirs.first(), "game folder");
+        }
+        if self.settings.proton_path.is_empty() {
+            let best = found
+                .runtimes
+                .iter()
+                .find(|install| install.kind == RuntimeKind::Proton)
+                .or(found.runtimes.first());
+            if let Some(install) = best {
+                self.settings.runtime = install.kind;
+                fill(self, Field::RuntimePath, Some(&install.path), "runtime");
+            }
+        }
+        if self.settings.compat_data.is_empty() {
+            let value = Some(&found.suggested_compat_data);
+            fill(self, Field::CompatData, value, "Proton prefix");
+        }
+        if self.settings.steam_root.is_empty() {
+            let value = found.steam_roots.first();
+            fill(self, Field::SteamRoot, value, "Steam folder");
+        }
+        if self.settings.wine_prefix.is_empty() {
+            let value = Some(&found.wine_prefix);
+            fill(self, Field::WinePrefix, value, "Wine prefix");
+        }
+        let gamescope = &self.settings.gamescope_path;
+        if (gamescope.is_empty()
+            || gamescope == "gamescope"
+            || (self.settings.use_gamescope && !self.validation.gamescope_available))
+            && found.gamescope_path.as_ref() != Some(gamescope)
+        {
+            let value = found.gamescope_path.as_ref();
+            fill(self, Field::GamescopePath, value, "gamescope");
+        }
+        if self.settings.steam_root.is_empty() && self.settings.steam_integration {
+            self.settings.steam_integration = false;
+            filled.push("Steam integration off");
+        }
+
+        let mut report = match found.game_dirs.len() {
+            0 => "No Steam install of the game found. Set the game folder by hand.".to_string(),
+            games => format!(
+                "Found {} and {}.",
+                plural(games, "game install"),
+                plural(found.runtimes.len(), "runtime")
+            ),
+        };
+        if !filled.is_empty() {
+            report += &format!(" Filled in: {}.", filled.join(", "));
+        }
+        self.runtimes = found.runtimes;
+        self.save();
+        self.refresh();
+        self.say(Spot::Setup, report);
+    }
+
+    /* ── Launching ─────────────────────────────────────────── */
+
+    pub fn can_launch(&self) -> bool {
+        self.running.is_none() && !self.busy && self.validation.errors.is_empty()
+    }
+
+    pub fn launch(&mut self) {
+        if self.running.is_some() || self.busy || !self.save() {
+            return;
+        }
+        self.refresh();
+        if !self.validation.errors.is_empty() {
             return;
         }
         if self.settings.use_mod_engine
@@ -155,196 +510,147 @@ impl Bonfire {
         }
     }
 
-    pub fn issues(&self) -> Vec<Issue> {
-        let issue = |blocking| {
-            move |text: &String| Issue {
-                text: text.replace('`', ""),
-                blocking,
-                row: row_for(text),
-            }
-        };
-        let errors = self.validation.errors.iter().map(issue(true));
-        let warnings = self.validation.warnings.iter().map(issue(false));
-        errors.chain(warnings).collect()
+    /* ── Opening things outside Bonfire ────────────────────── */
+
+    pub fn open_path(&mut self, path: &str) {
+        let mut roots = vec![self.config_dir.clone()];
+        if self.has_game() {
+            roots.push(expand_tilde(&self.settings.game_dir));
+        }
+        self.error = open::openable_path(&roots, path)
+            .and_then(|target| {
+                if open::xdg_open(&target.to_string_lossy()) {
+                    Ok(())
+                } else {
+                    Err(format!("Could not open {}.", target.display()))
+                }
+            })
+            .err();
     }
 
-    pub fn can_launch(&self) -> bool {
-        self.running.is_none() && self.validation.errors.is_empty()
+    pub fn open_game_folder(&mut self) {
+        self.open_path(&self.settings.game_dir.clone());
+    }
+
+    pub fn open_mods_folder(&mut self) {
+        let game = expand_tilde(&self.settings.game_dir);
+        let mods = game.join(modengine::MODS_DIR);
+        let folder = if mods.is_dir() { mods } else { game };
+        self.open_path(&folder.to_string_lossy());
+    }
+
+    pub fn open_logs_folder(&mut self) {
+        self.open_path(&self.config_dir.join("logs").to_string_lossy().into_owned());
+    }
+
+    pub fn open_nexus(&mut self) {
+        if !open::xdg_open(NEXUS_URL) {
+            let help = format!("Could not open a browser. Open {NEXUS_URL} yourself.");
+            self.report(Spot::Engine, Err(help));
+        }
+    }
+
+    /// The Steam launch options that load Mod Engine.
+    pub fn steam_options(&self) -> String {
+        match self.validation.effective_dll_overrides.trim() {
+            "" => "%command%".into(),
+            overrides => format!("WINEDLLOVERRIDES=\"{overrides}\" %command%"),
+        }
     }
 }
 
-/// The Setup row that fixes a backend message. The paths after ": " are left out
-/// so a folder name can't pick the row.
-fn row_for(message: &str) -> Row {
-    let text = message
-        .split(": /")
-        .next()
-        .unwrap_or(message)
-        .to_lowercase();
-    let has = |words: &[&str]| words.iter().any(|word| text.contains(word));
-    if has(&["dinput8.dll", "mod engine config"]) {
-        Row::ModEngine
-    } else if has(&["proton", "wine binary", "steam root"]) {
-        Row::Runtime
-    } else if has(&["gamescope", "resolution"]) {
-        Row::Display
-    } else if has(&["parse arguments", "%command%"]) {
-        Row::Command
-    } else {
-        Row::Game
+pub fn plural(count: usize, one: &str) -> String {
+    format!("{count} {one}{}", if count == 1 { "" } else { "s" })
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name()
+        .unwrap_or(path.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn size_label(files: usize, bytes: u64) -> String {
+    let size = match bytes {
+        0..1024 => format!("{bytes} B"),
+        1024..1_048_576 => format!("{:.1} KiB", bytes as f64 / 1024.0),
+        1_048_576..1_073_741_824 => format!("{:.1} MiB", bytes as f64 / 1_048_576.0),
+        _ => format!("{:.1} GiB", bytes as f64 / 1_073_741_824.0),
+    };
+    format!("{}, {size}", plural(files, "file"))
+}
+
+/* ── Handlers that need the window ─────────────────────────── */
+
+/// Open the row that fixes a problem and focus its control.
+pub fn go_to(state: &mut Bonfire, fix: Fix, tx: &mut Tx) {
+    if !state.is_open(fix.row()) {
+        state.toggle_row(fix.row());
     }
+    tx.focus(fix.key(), true);
+    tx.scroll_into_view(fix.key());
 }
 
-/// Open the Game row with the cursor in its first field.
-pub fn edit_game(state: &mut Bonfire, tx: &mut Tx) {
-    state.game_open = true;
-    tx.focus("game-dir", true);
-    tx.scroll_into_view("game-dir");
-}
-
-pub fn browse_game_dir(_: &mut Bonfire, tx: &mut Tx) {
+pub fn browse(state: &mut Bonfire, field: Field, tx: &mut Tx) {
+    let Some(pick) = field.pick() else { return };
+    // Start next to the current value, or in the game folder for its programs.
+    let current = expand_tilde(&field.read(&state.settings));
+    let game = expand_tilde(&state.settings.game_dir);
+    let directory = current
+        .ancestors()
+        .find(|folder| folder.is_absolute() && folder.is_dir())
+        .map(Path::to_path_buf)
+        .or_else(|| (pick == Pick::Exe && game.is_dir()).then_some(game));
     let options = FileDialogOptions {
-        title: "Choose the game folder".into(),
+        title: match pick {
+            Pick::Folder => "Choose a folder".into(),
+            Pick::File | Pick::Exe => "Choose a file".into(),
+        },
+        directory,
         ..FileDialogOptions::default()
     };
-    tx.open_folder(options, |state: &mut Bonfire, picked, _| {
-        state.picked_game_dir(picked);
-    });
+    let answer = move |state: &mut Bonfire, picked, _: &mut Tx| state.picked(field, picked);
+    match pick {
+        Pick::Folder => tx.open_folder(options, answer),
+        Pick::File => tx.open_file(options, answer),
+        Pick::Exe => tx.open_file(options.filter("Windows programs", &["exe"]), answer),
+    }
 }
 
-pub fn browse_game_exe(state: &mut Bonfire, tx: &mut Tx) {
-    let folder = expand_tilde(&state.settings.game_dir);
+/// Ask for a ZIP and hand it to `install`.
+fn pick_zip(spot: Spot, install: fn(&mut Bonfire, PathBuf), tx: &mut Tx) {
     let options = FileDialogOptions {
-        title: "Choose the game executable".into(),
-        directory: folder.is_dir().then_some(folder),
+        title: "Choose a .zip archive".into(),
         ..FileDialogOptions::default()
     }
-    .filter("Windows programs", &["exe"]);
-    tx.open_file(options, |state: &mut Bonfire, picked, _| {
-        state.picked_game_exe(picked);
-    });
-}
-
-impl Bonfire {
-    fn picked(&mut self, picked: FileDialogResult) -> Option<PathBuf> {
-        match picked {
-            Ok(path) => path,
+    .filter("ZIP archives", &["zip"]);
+    tx.open_file(
+        options,
+        move |state: &mut Bonfire, picked, _| match picked {
+            Ok(Some(archive)) => install(state, archive),
+            Ok(None) => {}
             Err(error) => {
-                self.error = Some(format!("The file picker didn't open: {}", error.0));
-                None
+                let text = format!("The file picker didn't open: {}", error.0);
+                state.report(spot, Err(text));
             }
-        }
-    }
-
-    pub fn picked_game_dir(&mut self, picked: FileDialogResult) {
-        if let Some(path) = self.picked(picked) {
-            self.game_dir = TextEdit::new(path.to_string_lossy());
-            self.fields_changed();
-            self.save();
-        }
-    }
-
-    pub fn picked_game_exe(&mut self, picked: FileDialogResult) {
-        if let Some(path) = self.picked(picked) {
-            // Kept relative when it sits in the game folder, so moving the game doesn't break it.
-            let game = expand_tilde(&self.settings.game_dir);
-            let shown: &Path = path.strip_prefix(&game).unwrap_or(&path);
-            self.game_exe = TextEdit::new(shown.to_string_lossy());
-            self.fields_changed();
-            self.save();
-        }
-    }
+        },
+    );
 }
 
-/// Made-up states for `--snap` and the tests. None of them touches the disk.
-pub const SCENES: &[(&str, fn(&mut Bonfire))] = &[
-    ("ready", demo),
-    ("open", |state| {
-        demo(state);
-        state.game_open = true;
-    }),
-    ("blocked", |state| {
-        demo(state);
-        state.validation.errors = vec![
-            "Game folder not found: /games/DARK SOULS REMASTERED".into(),
-            "Choose a Proton install (the `proton` script inside your Proton folder).".into(),
-        ];
-    }),
-    ("running", |state| {
-        demo(state);
-        state.running = Some(Running {
-            pid: 48213,
-            log: String::new(),
-        });
-    }),
-    ("exited", |state| {
-        demo(state);
-        state.last_exit = Some(Exit {
-            code: Some(1),
-            log: String::new(),
-        });
-    }),
-    ("many", |state| {
-        demo(state);
-        state.mods.extend((1..=60).map(|i| ModInfo {
-            name: format!("Demo mod {i}"),
-            path: format!("mods/Demo mod {i}"),
-            enabled: i % 3 == 0,
-        }));
-    }),
-];
+pub fn pick_mod_zip(_: &mut Bonfire, tx: &mut Tx) {
+    pick_zip(Spot::Mods, Bonfire::install_mod, tx);
+}
 
-fn demo(state: &mut Bonfire) {
-    use crate::modengine::DllFile;
-    use crate::settings::GamescopeScreen;
+pub fn pick_engine_zip(_: &mut Bonfire, tx: &mut Tx) {
+    pick_zip(Spot::Engine, Bonfire::install_engine, tx);
+}
 
-    let game = "/games/DARK SOULS REMASTERED";
-    state.settings = Settings {
-        game_dir: game.into(),
-        proton_path: "/steam/compatibilitytools.d/GE-Proton9-20/proton".into(),
-        use_gamescope: true,
-        gamescope_output_width: 2560,
-        gamescope_output_height: 1440,
-        gamescope_fps: 60,
-        gamescope_screen: GamescopeScreen::Fullscreen,
-        ..Settings::default()
-    };
-    state.game_dir = TextEdit::new(game);
-    state.game_exe = TextEdit::new(state.settings.game_exe.clone());
-    let entry = |name: &str, enabled| ModInfo {
-        name: name.into(),
-        path: format!("mods/{name}"),
-        enabled,
-    };
-    state.mods = vec![
-        entry("Classic Bonfire", true),
-        entry("Daughters of Ash", true),
-        entry("Prepare to Die Again", false),
-        entry(
-            "Re-Remastered textures (4K, community pack v2.3 with a long folder name)",
-            false,
-        ),
-    ];
-    let dll = |name: &str| DllFile {
-        name: name.into(),
-        path: format!("/games/{name}"),
-    };
-    state.dlls = DllMods {
-        active: vec![dll("DSFix.dll")],
-        inactive: vec![dll("PvPWatchdog.dll")],
-    };
-    state.validation = Validation {
-        warnings: vec![
-            "The Proton prefix does not exist yet. Proton will create it on the first launch."
-                .into(),
-        ],
-        game_dir_exists: true,
-        game_exe_exists: true,
-        dinput8_present: true,
-        gamescope_available: true,
-        ..Validation::default()
-    };
-    state.running = None;
-    state.last_exit = None;
-    state.error = None;
+pub fn copy_command(state: &mut Bonfire, tx: &mut Tx) {
+    tx.copy(state.validation.command.clone());
+    state.say(Spot::Command, "Launch command copied.");
+}
+
+pub fn copy_steam_options(state: &mut Bonfire, tx: &mut Tx) {
+    tx.copy(state.steam_options());
+    state.say(Spot::Command, "Steam launch options copied.");
 }
