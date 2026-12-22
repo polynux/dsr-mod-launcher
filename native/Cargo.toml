@@ -1,7 +1,7 @@
 [package]
 name = "bonfire-native"
 version = "0.1.0"
-description = "Prototype of Bonfire's interface in Rune"
+description = "Bonfire's window in Rune"
 edition = "2024"
 publish = false
 

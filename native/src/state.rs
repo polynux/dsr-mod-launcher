@@ -540,7 +540,7 @@ impl Bonfire {
     }
 
     pub fn open_logs_folder(&mut self) {
-        self.open_path(&self.config_dir.join("logs").to_string_lossy().into_owned());
+        self.open_path(&self.config_dir.join("logs").to_string_lossy());
     }
 
     pub fn open_nexus(&mut self) {

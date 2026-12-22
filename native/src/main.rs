@@ -1,4 +1,4 @@
-//! Prototype: Bonfire's window in Rune, on top of the Tauri app's own backend modules.
+//! Bonfire's window in Rune, on top of the Tauri app's own backend modules.
 
 #![forbid(unsafe_code)]
 
@@ -9,7 +9,7 @@ mod setup;
 mod state;
 mod view;
 
-// Shared with the Tauri app, which stays the source of truth while this is a prototype.
+// Shared with the Tauri app, which stays the source of truth while this is a trial.
 #[allow(dead_code)]
 #[path = "../../src-tauri/src/detect.rs"]
 mod detect;

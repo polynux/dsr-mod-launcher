@@ -7,7 +7,9 @@ use crate::modengine::{DllFile, DllMods, ModInfo};
 use crate::settings::{GamescopeScreen, RuntimeKind, Settings};
 use crate::state::{Bonfire, Exit, Running, Spot};
 
-pub const SCENES: &[(&str, fn(&mut Bonfire))] = &[
+pub type Scene = (&'static str, fn(&mut Bonfire));
+
+pub const SCENES: &[Scene] = &[
     ("ready", ready),
     ("open", |state| {
         ready(state);

@@ -137,7 +137,8 @@ fn setup_row(id: Row, state: &Bonfire, issues: &[Issue], p: &Palette) -> El {
         .focus_ring(2.0, 0.0, p.flame)
         .cursor(Cursor::Pointer)
         .hover_group()
-        .hover_fill(if open { p.stone_2 } else { p.stone_3 })
+        // An open row's header is part of its card, so only its button lights up.
+        .hover_fill(if open { p.stone_1 } else { p.stone_3 })
         .press_fill(p.stone_1)
         .on_press(move |state: &mut Bonfire| state.toggle_row(id))
         .items_start()
