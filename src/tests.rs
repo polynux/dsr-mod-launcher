@@ -6,7 +6,7 @@ use crate::scenes::SCENES;
 use crate::settings::{LaunchTarget, RuntimeKind, Settings};
 use crate::state::{Bonfire, Spot};
 use crate::view::view;
-use rune::{Cursor, Env, Key, KeyEvent, Mods, Runtime};
+use rune::{CopyError, Cursor, Env, Key, KeyEvent, Mods, Runtime};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -314,23 +314,23 @@ fn enter_presses_the_focused_button() {
 }
 
 #[test]
-fn a_damaged_settings_file_is_kept() {
+fn damaged_settings_files_are_kept() {
     let temp = TempDir::new().unwrap();
     installed(temp.path());
     let config = temp.path().join("config");
-    fs::write(config.join("settings.json"), "{\"gameDir\": \"/gam").unwrap();
-    let mut state = Bonfire::load(config.clone());
-    assert!(
-        state
-            .error
-            .as_ref()
-            .unwrap()
-            .contains("settings.json.damaged")
-    );
-    assert!(state.may_close());
-    state.change(|settings| settings.use_gamescope = true);
-    let kept = fs::read_to_string(config.join("settings.json.damaged")).unwrap();
-    assert_eq!(kept, "{\"gameDir\": \"/gam");
+    for (damaged, kept) in [
+        ("{\"gameDir\": \"/one", "settings.json.damaged-1"),
+        ("{\"gameDir\": \"/two", "settings.json.damaged-2"),
+    ] {
+        fs::write(config.join("settings.json"), damaged).unwrap();
+        let mut state = Bonfire::load(config.clone());
+        assert!(state.error.as_ref().unwrap().contains(kept));
+        assert!(state.may_close());
+        state.change(|settings| settings.use_gamescope = true);
+        assert_eq!(fs::read_to_string(config.join(kept)).unwrap(), damaged);
+    }
+    let first = fs::read_to_string(config.join("settings.json.damaged-1")).unwrap();
+    assert!(first.contains("/one"));
 }
 
 /// Closing without changes writes nothing. A failed save keeps the window open
@@ -349,6 +349,84 @@ fn closing_warns_once_when_saving_fails() {
     assert!(state.error.is_some());
     assert!(!state.may_close());
     assert!(state.may_close());
+
+    // Room again: the second close saves instead of giving up.
+    assert!(!state.may_close());
+    fs::remove_file(&config).unwrap();
+    assert!(state.may_close());
+    assert!(saved(temp.path()).use_gamescope);
+
+    // A save in between starts over: the next failure warns again.
+    fs::remove_dir_all(&config).unwrap();
+    fs::write(&config, "").unwrap();
+    state.change(|settings| settings.gamescope_fps = 1);
+    assert!(!state.may_close());
+    fs::remove_file(&config).unwrap();
+    state.change(|settings| settings.gamescope_fps = 2);
+    fs::remove_dir_all(&config).unwrap();
+    fs::write(&config, "").unwrap();
+    state.change(|settings| settings.gamescope_fps = 3);
+    assert!(!state.may_close());
+}
+
+/// With nowhere to save, Refresh and Write now report the failure, not success.
+#[test]
+fn refresh_and_write_now_need_the_settings_saved() {
+    let temp = TempDir::new().unwrap();
+    let mut state = installed(temp.path());
+    let config = temp.path().join("config");
+    fs::remove_dir_all(&config).unwrap();
+    fs::write(&config, "").unwrap();
+    state.refresh_mods();
+    state.write_engine_config();
+    assert!(state.error.is_some());
+    assert_eq!(state.message(Spot::Mods), None);
+    assert_eq!(state.message(Spot::EngineConfig), None);
+    assert!(!temp.path().join("game/modengine.toml").exists());
+}
+
+#[test]
+fn copying_says_what_happened() {
+    let temp = TempDir::new().unwrap();
+    let mut state = installed(temp.path());
+    state.open = vec![Row::Command];
+    let mut rt = window(state, (1180.0, 3000.0));
+    // The test stands in for the desktop: it takes the first copy, refuses the second.
+    for (result, taken) in [(Ok(()), true), (Err(CopyError::Superseded), false)] {
+        click(&mut rt, "copy-steam");
+        assert_eq!(rt.state.message(Spot::Command).is_none(), taken);
+        let id = rt.take_copy_request().unwrap().id().unwrap();
+        rt.complete_copy(id, result);
+        settle(&mut rt);
+        let (text, failed) = said(&rt.state, Spot::Command);
+        assert_eq!(text.contains("options copied"), taken, "{text}");
+        assert_eq!(failed, !taken);
+    }
+}
+
+/// Closed rows use the names people know, and the defaults that launching uses.
+#[test]
+fn closed_rows_name_what_will_be_used() {
+    let temp = TempDir::new().unwrap();
+    let mut state = installed(temp.path());
+    let path = state.settings.proton_path.clone();
+    state.runtimes = vec![RuntimeInstall {
+        name: "My favourite Proton".into(),
+        path,
+        kind: RuntimeKind::Proton,
+    }];
+    state.change(|settings| settings.game_exe.clear());
+    let rt = window(state, (1180.0, 860.0));
+    let elements = rt.elements();
+    for (key, shown) in [
+        ("runtime-row", "My favourite Proton"),
+        ("command-row", "DarkSoulsRemastered.exe"),
+    ] {
+        let mut rows = elements.iter();
+        let row = rows.find(|element| element.key.as_deref() == Some(key));
+        let name = row.unwrap().accessible_name.as_deref().unwrap();
+        assert!(name.contains(shown), "{key}: {name}");
+    }
 }
 
 /// Every switch and choice in Setup changes the setting it names.

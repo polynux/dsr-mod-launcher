@@ -2,7 +2,6 @@
 # Build the AppImage: target/appimage/Bonfire-<version>-x86_64.AppImage
 # Needs jq and mksquashfs (squashfs-tools), and the network the first time, for the AppImage runtime.
 set -eu
-seen=
 cd "$(dirname "$0")"
 
 app_id=dev.polynux.bonfire
@@ -15,6 +14,20 @@ image=$out/Bonfire-$version-x86_64.AppImage
 runtime=$out/runtime-x86_64-20251108
 runtime_url=https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
 runtime_sha256=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+
+# licences <name> <folder> [find options]: print every licence file in the folder, once each.
+seen=
+licences() {
+    name=$1 top=$2
+    shift 2
+    for file in $(find "$top" "$@" -type f \( -iname '*licen[cs]e*' -o -iname 'copying*' \
+        -o -iname 'notice*' -o -iname 'third_party*' \) ! -name '*.rs' | LC_ALL=C sort); do
+        case " $seen " in *" $file "*) continue ;; esac
+        seen="$seen $file"
+        printf '\n===== %s: %s =====\n\n' "$name" "${file#"$top"/}"
+        cat "$file"
+    done
+}
 
 cargo build --release --locked
 mkdir -p "$out"
@@ -29,17 +42,16 @@ cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linu
     jq -r '.packages[] | select(.source) | "\(.name) \(.version)\t\(.manifest_path)"' |
     while IFS="$(printf '\t')" read -r name manifest; do
         folder=${manifest%/Cargo.toml}
-        # Rune's crates keep theirs at the top of its repository.
-        case $folder in */git/checkouts/*/crates/*) name=Rune folder=${folder%/crates/*} ;; esac
-        for file in "$folder"/LICEN[CS]E* "$folder"/COPYING* "$folder"/NOTICE* "$folder"/THIRD_PARTY*; do
-            [ -f "$file" ] || continue
-            case " $seen " in *" $file "*) continue ;; esac
-            seen="$seen $file"
-            printf '\n===== %s: %s =====\n\n' "$name" "${file##*/}"
-            cat "$file"
-        done
+        licences "$name" "$folder"
+        # Rune's own licence sits at the top of its repository, above its crates.
+        case $folder in */git/checkouts/*/crates/*) licences Rune "${folder%/crates/*}" -maxdepth 1 ;; esac
     done > "$out/THIRD-PARTY-LICENSES.txt"
-grep -q '^===== Rune: LICENSE' "$out/THIRD-PARTY-LICENSES.txt"
+for licence in 'Rune: LICENSE' 'rune-svg .*: LICENSE-BSD-3-CLAUSE' 'rune-text-fonts .*: .*Inter-LICENSE.txt'; do
+    grep -q "^===== $licence =====" "$out/THIRD-PARTY-LICENSES.txt" || {
+        echo "The licence of $licence is missing." >&2
+        exit 1
+    }
+done
 install -Dm644 "$out/THIRD-PARTY-LICENSES.txt" \
     "$dir/usr/share/licenses/bonfire/THIRD-PARTY-LICENSES.txt"
 install -Dm644 assets/icon-256.png \

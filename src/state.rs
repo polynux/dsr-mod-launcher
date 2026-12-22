@@ -62,8 +62,8 @@ pub struct Bonfire {
     pub busy: bool,
     pub running: Option<Running>,
     pub last_exit: Option<Exit>,
-    /// Closing was put off once because saving failed.
-    gave_up_saving: bool,
+    /// Closing was put off because saving failed, and nothing was saved since.
+    close_warned: bool,
     /// Why the last launch or save failed.
     pub error: Option<String>,
     messages: [Option<Message>; SPOTS],
@@ -97,7 +97,7 @@ impl Bonfire {
             busy: false,
             running: None,
             last_exit: None,
-            gave_up_saving: false,
+            close_warned: false,
             error: None,
             messages: [const { None }; SPOTS],
             handle: None,
@@ -118,7 +118,11 @@ impl Bonfire {
     /// Set the unreadable settings.json aside, so the next save doesn't destroy it.
     fn keep_damaged_settings(&mut self) {
         let file = self.config_dir.join("settings.json");
-        let kept = self.config_dir.join("settings.json.damaged");
+        // Never replace a file that was set aside before.
+        let kept = (1..)
+            .map(|n| self.config_dir.join(format!("settings.json.damaged-{n}")))
+            .find(|path| !path.exists())
+            .expect("a free name");
         self.error = Some(match std::fs::rename(&file, &kept) {
             Ok(()) => format!(
                 "The settings file couldn't be read, so Bonfire started with the defaults. The old file is kept as {}.",
@@ -129,10 +133,10 @@ impl Bonfire {
     }
 
     /// Save what isn't saved yet before the window closes. When that fails, the
-    /// window stays open once to say so; closing it again gives up.
+    /// window stays open once to say so; when it fails again, it closes.
     pub fn may_close(&mut self) -> bool {
-        let done = self.is_saved() || self.gave_up_saving || self.save();
-        self.gave_up_saving = !done;
+        let done = self.is_saved() || self.save() || self.close_warned;
+        self.close_warned = !done;
         done
     }
 
@@ -147,6 +151,7 @@ impl Bonfire {
         self.error = self.settings.save(&self.config_dir).err();
         if self.error.is_none() {
             self.mark_saved();
+            self.close_warned = false;
         }
         self.error.is_none()
     }
@@ -308,8 +313,8 @@ impl Bonfire {
     }
 
     pub fn refresh_mods(&mut self) {
-        self.refresh();
         if self.save() {
+            self.refresh();
             self.say(Spot::Mods, "Mod list refreshed.");
         }
     }
