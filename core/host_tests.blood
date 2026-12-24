@@ -1,0 +1,26 @@
+namespace core.host
+
+test "does nothing outside an AppImage" {
+    assert outside("LD_LIBRARY_PATH", "/tmp/.mount_x/usr/lib", "") == .Some("/tmp/.mount_x/usr/lib")
+}
+
+test "strips AppImage entries and markers" {
+    let dir = "/tmp/.mount_BonfiX"
+    assert outside("APPDIR", dir, dir) is .None
+    assert outside("APPIMAGE", "/home/me/Bonfire.AppImage", dir) is .None
+    assert outside("LD_LIBRARY_PATH", "$dir/usr/lib", dir) is .None
+    assert outside("GDK_PIXBUF_MODULE_FILE", "$dir/usr/lib/loaders.cache", "$dir/") is .None
+    assert outside("PATH", "$dir/usr/bin:/usr/local/bin:/usr/bin", dir) == .Some("/usr/local/bin:/usr/bin")
+    assert outside("XDG_DATA_DIRS", "$dir/usr/share:/usr/share", dir) == .Some("/usr/share")
+    assert outside("HOME", "/home/me", dir) == .Some("/home/me")
+    assert outside("SIMILAR", "/tmp/.mount_BonfiXYZ/other", dir) == .Some("/tmp/.mount_BonfiXYZ/other")
+}
+
+test "the environment replaces and removes variables" {
+    provide { std.sys.Host } {
+        let env = environment([("HOME", "/elsewhere"), ("SteamEnv", "1")], ["PATH"])
+        assert env.contains("HOME=/elsewhere")
+        assert env.contains("SteamEnv=1")
+        assert !env.any({ e => e.starts_with("PATH=") })
+    }
+}

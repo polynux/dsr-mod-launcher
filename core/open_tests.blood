@@ -1,0 +1,32 @@
+namespace core.open
+
+priv fn tree(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/DSR/mods")?
+    std.sys.Fs.make_dir_all("$root/DSR-evil")?
+    std.sys.write_text("$root/DSR/modengine.toml", "")?
+    std.sys.write_text("$root/DSR/DarkSoulsRemastered.exe", "")?
+    std.sys.Fs.symlink("$root/DSR-evil", "$root/DSR/escape")?
+    ["$root/DSR"]
+}
+
+test "opens folders and text files inside a root" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let roots = tree(t.path())?
+        for rel in ["DSR", "DSR/mods", "DSR/modengine.toml"] {
+            assert (try openable_path(roots, "${t.path()}/$rel")).is_ok()
+        }
+    }
+}
+
+test "refuses executables, missing paths, other folders and symlinks that leave the root" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let roots = tree(t.path())?
+        for rel in ["DSR/DarkSoulsRemastered.exe", "DSR/missing", "DSR-evil", "DSR/mods/../../DSR-evil", "DSR/escape"] {
+            assert (try openable_path(roots, "${t.path()}/$rel")).is_err()
+        }
+    }
+}

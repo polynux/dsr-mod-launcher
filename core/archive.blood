@@ -1,0 +1,243 @@
+/// Reading ZIP files of any size: the directory is read once, and each file is unpacked straight
+/// to disk in small steps, so a mod of many gigabytes needs no more memory than a small one.
+namespace core.archive
+
+/// Bytes read or written at a time.
+const STEP: u64 = 262_144
+/// A directory larger than this isn't a mod.
+const MAX_DIRECTORY: u64 = 134_217_728
+/// The end record: 22 bytes, then a comment of up to 65,535.
+const END_SEARCH: u64 = 65_557
+
+const SIG_LOCAL: u32 = 0x04034b50
+const SIG_ENTRY: u32 = 0x02014b50
+const SIG_END: u32 = 0x06054b50
+const SIG_END64: u32 = 0x06064b50
+const SIG_LOCATOR64: u32 = 0x07064b50
+
+/// What a 32-bit size holds when the real one is in the ZIP64 field.
+const FULL: u64 = 0xffff_ffff
+const GZIP_HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
+
+/// Characters 128 to 255 of the original IBM PC set, which names without the UTF-8 flag use.
+const CP437: str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}"
+
+@derive(Eq, Show)
+pub struct Entry {
+    pub name: str
+    pub size: u64
+    pub is_dir: bool
+    pub is_link: bool
+    priv packed: u64
+    priv offset: u64
+    priv crc: u32
+    priv method: u16
+    priv flags: u16
+}
+
+pub linear struct Archive {
+    priv fd: std.os.Fd
+    priv len: u64
+    pub entries: Vec<Entry>
+}
+
+/// Why a ZIP can't be used, to follow "Could not read the ZIP archive: ".
+@derive(Eq, Show)
+pub struct BadZip { pub why: str }
+
+pub fn open(path: str, max_entries: u64) -> Archive needs { std.sys.Fs } fails { BadZip } {
+    let fd = std.sys.Fs.open(path, .Read) catch { e => fail BadZip { why: e.kind.message() } }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let len = std.sys.Fs.size(fd) catch { e => fail BadZip { why: e.kind.message() } }
+    let entries = read_directory(fd, len, max_entries)?
+    Archive { fd: move fd, len, entries }
+}
+
+pub fn Archive.close(move a: Archive) needs { std.sys.Fs } {
+    let Archive { fd, len: _, entries: _ } = move a
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv fn damaged() -> BadZip { BadZip { why: "the file is damaged or isn't a ZIP" } }
+
+/// Exactly `len` bytes from `at`.
+priv fn read(fd: std.os.Fd, at: u64, len: u64) -> Vec<u8> needs { std.sys.Fs } fails { BadZip } {
+    let into = std.bytes.Bytes.with_capacity(len)
+    let got = std.sys.Fs.read_at(fd, at, len, mut into) catch { e => fail BadZip { why: e.kind.message() } }
+    if got != len { fail damaged() }
+    std.bytes.Bytes.into_vec(move into)
+}
+
+priv fn u16_at(b: Vec<u8>, at: u64) -> u64 { std.bytes.load_u16_le(b, at).to_u64() }
+priv fn u32_at(b: Vec<u8>, at: u64) -> u64 { std.bytes.load_u32_le(b, at).to_u64() }
+
+@derive(Copy)
+priv struct Directory { offset: u64, size: u64, count: u64 }
+
+priv fn find_directory(fd: std.os.Fd, len: u64) -> Directory needs { std.sys.Fs } fails { BadZip } {
+    if len < 22 { fail damaged() }
+    let from = if len > END_SEARCH { len - END_SEARCH } else { 0 }
+    let tail = read(fd, from, len - from)?
+    let at = tail.len() - 22
+    loop {
+        // The comment has to end where the file does, or this is only bytes that look alike.
+        if u32_at(tail, at) == SIG_END.to_u64() && at + 22 + u16_at(tail, at + 20) == tail.len() { break }
+        if at == 0 { fail damaged() }
+        at -= 1
+    }
+    let end = from + at
+    let dir = Directory { count: u16_at(tail, at + 10), size: u32_at(tail, at + 12), offset: u32_at(tail, at + 16) }
+    let split = u16_at(tail, at + 4) != 0 || u16_at(tail, at + 6) != 0
+    if end >= 20 {
+        let locator = read(fd, end - 20, 20)?
+        if u32_at(locator, 0) == SIG_LOCATOR64.to_u64() {
+            let where = std.bytes.load_u64_le(locator, 8)
+            if where > end - 20 || end - 20 - where < 56 { fail damaged() }
+            let wide = read(fd, where, 56)?
+            if u32_at(wide, 0) != SIG_END64.to_u64() { fail damaged() }
+            split = u32_at(wide, 16) != 0 || u32_at(wide, 20) != 0
+            dir = Directory {
+                count: std.bytes.load_u64_le(wide, 32), size: std.bytes.load_u64_le(wide, 40)
+                offset: std.bytes.load_u64_le(wide, 48)
+            }
+            end = where
+        }
+    }
+    if split { fail BadZip { why: "it is split over several files" } }
+    if dir.offset > end || dir.size > end - dir.offset { fail damaged() }
+    dir
+}
+
+priv fn read_directory(fd: std.os.Fd, len: u64, max_entries: u64) -> Vec<Entry> needs { std.sys.Fs } fails { BadZip } {
+    let dir = find_directory(fd, len)?
+    if dir.count > max_entries || dir.size > MAX_DIRECTORY {
+        fail BadZip { why: "it contains too many entries (${dir.count})" }
+    }
+    let b = read(fd, dir.offset, dir.size)?
+    let entries: Vec<Entry> = []
+    let at: u64 = 0
+    for _ in 0..dir.count {
+        if b.len() - at < 46 || u32_at(b, at) != SIG_ENTRY.to_u64() { fail damaged() }
+        let name_at = at + 46
+        let extra_at = name_at + u16_at(b, at + 28)
+        let comment_at = extra_at + u16_at(b, at + 30)
+        let next = comment_at + u16_at(b, at + 32)
+        if next > b.len() { fail damaged() }
+        let e = Entry {
+            name: "", is_dir: false, is_link: false
+            flags: std.bytes.load_u16_le(b, at + 8), method: std.bytes.load_u16_le(b, at + 10)
+            crc: std.bytes.load_u32_le(b, at + 16)
+            packed: u32_at(b, at + 20), size: u32_at(b, at + 24), offset: u32_at(b, at + 42)
+        }
+        e.name = entry_name(b.view_of()[name_at..extra_at], e.flags)
+        e.is_dir = e.name.ends_with("/") || e.name.ends_with("\\")
+        // The Unix file type sits in the high half, when the ZIP was made on Unix (3) or a Mac (19).
+        let made_by = b[at + 5]
+        e.is_link = (made_by == 3 || made_by == 19) && (u32_at(b, at + 38) >> 16) & 0xf000 == 0xa000
+        widen(mut e, b, extra_at, comment_at)?
+        if e.offset > dir.offset || e.packed > dir.offset - e.offset { fail damaged() }
+        entries.push(e)
+        at = next
+    }
+    entries
+}
+
+/// Sizes that don't fit in 32 bits are in a ZIP64 field, in this order, only where they're needed.
+priv fn widen(mut e: Entry, b: Vec<u8>, from: u64, to: u64) -> () fails { BadZip } {
+    if e.size != FULL && e.packed != FULL && e.offset != FULL { return }
+    let at = from
+    while to - at >= 4 {
+        let field = at + 4
+        let end = field + u16_at(b, at + 2)
+        if end > to { fail damaged() }
+        if u16_at(b, at) == 1 {
+            if e.size == FULL { e.size = wide_at(b, mut field, end)? }
+            if e.packed == FULL { e.packed = wide_at(b, mut field, end)? }
+            if e.offset == FULL { e.offset = wide_at(b, mut field, end)? }
+            return
+        }
+        at = end
+    }
+    fail damaged()
+}
+
+priv fn wide_at(b: Vec<u8>, mut at: u64, end: u64) -> u64 fails { BadZip } {
+    if end - at < 8 { fail damaged() }
+    let value = std.bytes.load_u64_le(b, at)
+    at += 8
+    value
+}
+
+priv fn entry_name(raw: [u8], flags: u16) -> str {
+    if (flags & 0x0800) != 0 || std.bytes.is_valid_utf8(raw) { return std.text.from_utf8_lossy(raw) }
+    let high: Vec<std.text.Char> = []
+    for c in CP437.chars() { high.push(c) }
+    let out = ""
+    for byte in raw {
+        std.text.push_char(mut out, if byte < 128 { std.text.Char(byte.to_u32()) } else { high[byte.to_u64() - 128] })
+    }
+    out
+}
+
+/// Unpack one entry into `to`, and check its size and checksum.
+pub fn Archive.unpack(a: Archive, e: Entry, to: std.os.Fd) -> () needs { std.sys.Fs } fails { BadZip } {
+    if (e.flags & 1) != 0 { fail BadZip { why: "it is protected by a password" } }
+    if e.method != 0 && e.method != 8 { fail BadZip { why: "it uses a compression method Bonfire doesn't know (${e.method})" } }
+    let head = read(a.fd, e.offset, 30)?
+    if u32_at(head, 0) != SIG_LOCAL.to_u64() { fail damaged() }
+    let from = e.offset + 30 + u16_at(head, 26) + u16_at(head, 28)
+    if from > a.len || e.packed > a.len - from { fail damaged() }
+    if e.method == 0 { copy_stored(a.fd, e, from, to)? } else { inflate(a.fd, e, from, to)? }
+}
+
+priv fn write(to: std.os.Fd, bytes: [u8]) -> () needs { std.sys.Fs } fails { BadZip } {
+    std.sys.Fs.write_all(to, bytes) catch { e => fail BadZip { why: e.kind.message() } }
+}
+
+priv fn copy_stored(fd: std.os.Fd, e: Entry, from: u64, to: std.os.Fd) -> () needs { std.sys.Fs } fails { BadZip } {
+    if e.packed != e.size { fail damaged() }
+    let crc: u32 = 0
+    let done: u64 = 0
+    while done < e.size {
+        let chunk = read(fd, from + done, std.num.min(STEP, e.size - done))?
+        crc = std.hash.crc32_from(crc, chunk)
+        write(to, chunk)?
+        done += chunk.len()
+    }
+    if crc != e.crc { fail damaged() }
+}
+
+/// A ZIP entry holds the same data as a gzip file, with the checksum and size kept elsewhere. Put
+/// back in place, they let the streaming gzip decoder unpack the entry and check both.
+priv fn inflate(fd: std.os.Fd, e: Entry, from: u64, to: std.os.Fd) -> () needs { std.sys.Fs } fails { BadZip } {
+    let d = std.compress.gzip.Decoder.with_options(.{ max_out: e.size })
+    let out: Vec<u8> = []
+    push(mut d, GZIP_HEADER, mut out, to)?
+    let done: u64 = 0
+    while done < e.packed {
+        let chunk = read(fd, from + done, std.num.min(STEP, e.packed - done))?
+        push(mut d, chunk, mut out, to)?
+        done += chunk.len()
+    }
+    let trailer: [u8; 8] = [0; 8]
+    std.bytes.store_u32_le_slice(mut trailer, 0, e.crc)
+    std.bytes.store_u32_le_slice(mut trailer, 4, e.size.to_u32())
+    push(mut d, trailer, mut out, to)?
+    while !d.is_finished() {
+        let _ = d.finish_bounded(STEP, mut out) catch { _ => fail damaged() }
+        write(to, out)?
+        out.clear()
+    }
+    if d.bytes_out() != e.size || d.members() != 1 { fail damaged() }
+}
+
+priv fn push(mut d: std.compress.gzip.Decoder, bytes: [u8], mut out: Vec<u8>, to: std.os.Fd) -> () needs { std.sys.Fs } fails { BadZip } {
+    let rest = bytes
+    loop {
+        let (taken, made) = d.push_bounded(rest, STEP, mut out) catch { _ => fail damaged() }
+        write(to, out)?
+        out.clear()
+        rest = rest[taken..]
+        if rest.is_empty() && made < STEP { break }
+    }
+}

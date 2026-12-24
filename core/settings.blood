@@ -1,0 +1,197 @@
+/// The settings, how they are kept on disk, and the small path helpers everything uses.
+namespace core.settings
+
+pub const DEFAULT_APP_ID: str = "570940"
+pub const DEFAULT_GAME_EXE: str = "DarkSoulsRemastered.exe"
+const SETTINGS_FILE: str = "settings.json"
+
+/// Why something didn't work, in words for the person at the screen.
+@derive(Eq, Show)
+pub struct Problem { pub text: str }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum RuntimeKind { Proton, Wine }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum LaunchTarget { Game, Bootstrap }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum GamescopeScreen { Windowed, Borderless, Fullscreen }
+
+@derive(Eq, std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Settings {
+    /// Root of the DARK SOULS REMASTERED install.
+    pub game_dir: str = ""
+    /// Relative to `game_dir`, or an absolute path.
+    pub game_exe: str = DEFAULT_GAME_EXE
+    pub runtime: RuntimeKind = .Proton
+    /// Proton script (`proton`) or a Wine binary, depending on `runtime`.
+    pub proton_path: str = ""
+    /// Proton's `STEAM_COMPAT_DATA_PATH` (the `compatdata/570940` folder).
+    pub compat_data: str = ""
+    /// Wine's `WINEPREFIX`. A missing key is filled in by `load`.
+    pub wine_prefix: Option<str> = .None
+    pub launch_target: LaunchTarget = .Game
+    /// Optional loader such as `modengine2_launcher.exe`. Relative paths resolve against `game_dir`.
+    pub bootstrap_exe: str = ""
+    /// Extra arguments passed to the target executable.
+    pub args: str = ""
+    /// Raw `WINEDLLOVERRIDES`. Bonfire adds `dinput8=n,b` when Mod Engine is on.
+    pub dll_overrides: str = ""
+    pub use_mod_engine: bool = true
+    /// Relative to `game_dir` unless absolute.
+    pub modengine_config: str = "modengine.toml"
+    /// Paths relative to `game_dir` (for example `mods/classic bonfire`).
+    pub enabled_mods: Vec<str> = []
+    /// Set the Steamworks variables and use `steam_root`. Steam is not required.
+    pub steam_integration: bool = true
+    pub steam_root: str = ""
+    pub steam_app_id: str = DEFAULT_APP_ID
+    /// Wrap the Proton or Wine process in gamescope.
+    pub use_gamescope: bool = false
+    /// Gamescope binary path or command name.
+    pub gamescope_path: str = "gamescope"
+    /// Gamescope output size (`-W`/`-H`). 0 leaves the flag out.
+    pub gamescope_output_width: u32 = 1920
+    pub gamescope_output_height: u32 = 1080
+    /// Game size (`-w`/`-h`). 0 leaves the flag out.
+    pub gamescope_game_width: u32 = 0
+    pub gamescope_game_height: u32 = 0
+    /// Frame cap (`-r`). 0 leaves the flag out.
+    pub gamescope_fps: u32 = 0
+    pub gamescope_screen: GamescopeScreen = .Windowed
+    /// `-g`: grab the keyboard.
+    pub gamescope_grab_keyboard: bool = false
+    /// `--force-grab-cursor`: always use relative mouse mode.
+    pub gamescope_grab_mouse: bool = false
+    /// Extra raw arguments inserted before `--`.
+    pub gamescope_extra_args: str = ""
+}
+
+/// The settings of a fresh install.
+pub fn Settings.fresh() -> Settings needs { std.sys.Env } {
+    Settings { wine_prefix: .Some(default_wine_prefix()) }
+}
+
+pub fn Settings.prefix(s: Settings) -> str {
+    if s.wine_prefix is .Some(path) { path.clone() } else { "" }
+}
+
+/// The configured app id, falling back to the game's own.
+pub fn Settings.app_id(s: Settings) -> str {
+    let id = s.steam_app_id.trim()
+    if id.is_empty() { DEFAULT_APP_ID } else { id }
+}
+
+/// What was in the config folder at start.
+pub enum Loaded { Missing, Damaged, Found { settings: Settings } }
+
+pub fn load(config_dir: str) -> Loaded needs { std.sys.Fs, std.sys.Env } {
+    let file = std.path.join(config_dir, SETTINGS_FILE)
+    if !is_file(file) { return .Missing }
+    let raw = std.sys.Fs.read_text(file) catch { _ => return .Damaged }
+    let settings = std.json.decode<Settings>(raw) catch { _ => return .Damaged }
+    if settings.wine_prefix is .None { settings.wine_prefix = .Some(default_wine_prefix()) }
+    .Found { settings }
+}
+
+pub fn save(s: Settings, config_dir: str) -> () needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.make_dir_all(config_dir) catch { e => fail problem("Could not create $config_dir", e) }
+    let target = std.path.join(config_dir, SETTINGS_FILE)
+    let text = std.json.format_pretty(std.json.encode(s)) catch { _ => std.json.encode(s) }
+    replace_file(target, text)?
+}
+
+/// Write `text` beside `target`, then move it into place, so a crash leaves the old file.
+pub fn replace_file(target: str, text: str) -> () needs { std.sys.Fs } fails { Problem } {
+    let temp = "$target.tmp"
+    std.sys.write_text(temp, text) catch { e => fail problem("Could not write $temp", e) }
+    std.sys.Fs.rename(temp, target) catch { e => fail problem("Could not save $target", e) }
+}
+
+pub fn problem(what: str, e: std.sys.IoError) -> Problem {
+    Problem { text: "$what: ${e.kind.message()}" }
+}
+
+// Paths
+
+pub fn home_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    if home.is_empty() { "/" } else { home }
+}
+
+pub fn default_data_dir() -> str needs { std.sys.Env } { std.path.join(home_dir(), ".local/share/bonfire") }
+
+pub fn default_wine_prefix() -> str needs { std.sys.Env } { std.path.join(default_data_dir(), "wineprefix") }
+
+/// Where the settings and logs live.
+pub fn config_dir() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+    let base = if is_absolute(set) { set } else { std.path.join(home_dir(), ".config") }
+    std.path.join(base, "dev.polynux.bonfire")
+}
+
+pub fn is_absolute(path: str) -> bool { path.starts_with("/") }
+
+/// Trim the input and expand a leading `~` or `~/` to the home folder.
+pub fn expand_tilde(input: str) -> str needs { std.sys.Env } {
+    let path = input.trim()
+    if path == "~" { return home_dir() }
+    if path.starts_with("~/") {
+        let rest: str = path[2..].clone()
+        return std.path.join(home_dir(), rest)
+    }
+    path
+}
+
+/// `path` itself when it's absolute, or inside `base`.
+pub fn under(base: str, path: str) -> str {
+    if is_absolute(path) { path.clone() } else { std.path.join(base, path) }
+}
+
+/// The last part of a path: "proton" for "/opt/GE/proton".
+pub fn file_name(path: str) -> str {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    let start = end
+    while start > 0 && path.byte(start - 1) != '/' { start -= 1 }
+    let name: str = path[start..end].clone()
+    name
+}
+
+/// The folder a path sits in; empty when it has none.
+pub fn parent(path: str) -> str { std.path.parent(path) ?? "" }
+
+/// The part after the last dot of the file name, in lower case.
+pub fn extension(path: str) -> str {
+    let name = file_name(path)
+    let dot = name.len()
+    while dot > 0 && name.byte(dot - 1) != '.' { dot -= 1 }
+    if dot <= 1 { return "" }
+    let ext: str = name[dot..].clone()
+    std.text.ascii_lower_str(ext)
+}
+
+priv fn stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok()
+}
+
+pub fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    if stat(path) is .Some(st) { st.kind is .File } else { false }
+}
+
+pub fn is_dir(path: str) -> bool needs { std.sys.Fs } {
+    if stat(path) is .Some(st) { st.kind is .Dir } else { false }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { stat(path) is .Some(_) }
+
+/// Look up an executable by bare name in `PATH`.
+pub fn which(binary: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    std.sys.which(binary, .BinaryOnly)
+}

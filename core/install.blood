@@ -1,0 +1,266 @@
+/// Installing mods and Mod Engine from ZIP files.
+namespace core.install
+
+const MAX_ENTRIES: u64 = 200_000
+const MAX_TOTAL_BYTES: u64 = 34_359_738_368
+
+@derive(Copy, Eq, Show)
+pub enum ModKind { Folder, Dll }
+
+@derive(Eq, Show)
+pub struct ModInstall {
+    pub name: str
+    /// `mods/<name>` for folder mods, or `dllMods` for archives that hold only DLLs.
+    pub path: str
+    pub kind: ModKind
+    pub files: u64
+    pub bytes: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct EngineInstall { pub files: u64, pub bytes: u64, pub dinput8_present: bool }
+
+/// A file to install: its place in the archive, and where it goes below the destination.
+priv struct Item { index: u64, rel: str }
+
+priv struct Contents {
+    items: Vec<Item>
+    /// What to call the mod.
+    name: str
+}
+
+priv fn no(text: str) -> core.settings.Problem { core.settings.Problem { text: text.clone() } }
+
+pub fn install_mod(game_dir: str, zip: str) -> ModInstall
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { core.settings.Problem }
+{
+    let game = real_game_dir(game_dir)?
+    let a = open(zip)?
+    defer core.archive.Archive.close(move a)
+    let found = contents(a, zip)?
+    if looks_like_engine(found.items) {
+        fail no("This looks like a Mod Engine archive. Use Install Mod Engine instead of Install .zip.")
+    }
+    let only_dlls = true
+    for item in found.items {
+        if item.rel.contains("/") || core.settings.extension(item.rel) != "dll" { only_dlls = false }
+    }
+    if only_dlls { install_dlls(a, found.items, game, zip)? } else { install_folder(a, found, game)? }
+}
+
+priv fn install_folder(a: core.archive.Archive, found: Contents, game: str) -> ModInstall
+    needs { std.sys.Clock, std.sys.Fs } fails { core.settings.Problem }
+{
+    let mods = std.path.join(game, core.modengine.MODS_DIR)
+    let name = found.name.clone()
+    let target = std.path.join(mods, name)
+    if taken(target) { fail no("A mod folder named `$name` already exists at $target.") }
+    let staging = std.path.join(mods, ".$name.install-${std.time.wall_ns()}")
+    make_dir(staging)?
+    errdefer { let _ = try std.sys.Fs.remove_tree(staging) }
+    let bytes = unpack_all(a, found.items, staging, false)?
+    std.sys.Fs.rename(staging, target) catch {
+        e => fail core.settings.problem("Could not move the extracted mod into $target", e)
+    }
+    ModInstall { path: "${core.modengine.MODS_DIR}/$name", name, kind: .Folder, files: found.items.len(), bytes }
+}
+
+priv fn install_dlls(a: core.archive.Archive, items: Vec<Item>, game: str, zip: str) -> ModInstall
+    needs { std.sys.Fs } fails { core.settings.Problem }
+{
+    let active = std.path.join(game, core.modengine.ACTIVE_DLL_DIR)
+    make_dir(active)?
+    let names: Set<str> = Set.new()
+    for item in items {
+        if !names.insert(std.text.lower(item.rel)) { fail no("The archive contains two files named ${item.rel}.") }
+        let target = std.path.join(active, item.rel)
+        if taken(target) { fail no("$target already exists. Move or remove it before installing.") }
+    }
+    let bytes = unpack_all(a, items, active, false)?
+    ModInstall { name: stem(zip), path: core.modengine.ACTIVE_DLL_DIR, kind: .Dll, files: items.len(), bytes }
+}
+
+pub fn install_engine(game_dir: str, zip: str, overwrite: bool) -> EngineInstall
+    needs { std.sys.Env, std.sys.Fs } fails { core.settings.Problem }
+{
+    let game = real_game_dir(game_dir)?
+    let a = open(zip)?
+    defer core.archive.Archive.close(move a)
+    let found = contents(a, zip)?
+    if !looks_like_engine(found.items) {
+        fail no("This ZIP does not look like Simplified ModEngine 2. Expected dinput8.dll, modengine2_launcher.exe, or a modengine2/ folder.")
+    }
+    let wanted: Vec<Item> = []
+    for item in found.items {
+        // The mod folders are the player's, and an existing config is Bonfire's.
+        let first = std.text.ascii_lower_str(item.rel.split("/")[0])
+        if first == "mods" || first == "dllmods" || first == "inactivedlls" { continue }
+        let target = std.path.join(game, item.rel)
+        if std.text.eq_ignore_ascii_case(item.rel, "modengine.toml") && core.settings.is_file(target) { continue }
+        let name = std.text.ascii_lower_str(core.settings.file_name(item.rel))
+        if name == "darksoulsremastered.exe" || name == "start_protected_game.exe" {
+            fail no("Refusing to overwrite the game executable with ${item.rel}.")
+        }
+        if taken(target) && !overwrite {
+            fail no("$target already exists. Enable overwrite to replace existing Mod Engine files.")
+        }
+        wanted.push(Item { index: item.index, rel: item.rel.clone() })
+    }
+    let bytes = unpack_all(a, wanted, game, overwrite)?
+    for dir in [core.modengine.MODS_DIR, core.modengine.ACTIVE_DLL_DIR, core.modengine.INACTIVE_DLL_DIR] {
+        make_dir(std.path.join(game, dir))?
+    }
+    EngineInstall { files: wanted.len(), bytes, dinput8_present: core.settings.is_file(std.path.join(game, "dinput8.dll")) }
+}
+
+// Reading the archive
+
+priv fn open(zip: str) -> core.archive.Archive needs { std.sys.Fs } fails { core.settings.Problem } {
+    if !core.settings.is_file(zip) { fail no("Archive not found: $zip") }
+    if core.settings.extension(zip) != "zip" { fail no("Choose a .zip archive. 7z and RAR are not supported.") }
+    core.archive.open(zip, MAX_ENTRIES) catch {
+        core.archive.BadZip { why } => fail no("Could not read the ZIP archive: $why.")
+    }
+}
+
+/// The files worth installing, with the folder they all sit in taken off.
+priv fn contents(a: core.archive.Archive, zip: str) -> Contents fails { core.settings.Problem } {
+    let items: Vec<Item> = []
+    let total: u64 = 0
+    for index in 0..a.entries.len() {
+        let e = a.entries[index]
+        if e.is_dir { continue }
+        let rel = match safe_relative(e.name) {
+            .Some(rel) => rel.clone()
+            .None => fail no("Unsafe path in archive: ${e.name}")
+        }
+        if is_junk(rel) { continue }
+        if e.is_link { fail no("Refusing to extract symlink from archive: ${e.name}") }
+        if e.size > MAX_TOTAL_BYTES - total { fail no("Archive expands to more than 32 GiB; refusing to extract.") }
+        total += e.size
+        items.push(Item { index, rel })
+    }
+    if items.is_empty() { fail no("The archive is empty.") }
+
+    let name = stem(zip)
+    if shared_folder(items) is .Some(first) {
+        for item in mut items { item.rel = item.rel[first.len() + 1..].clone() }
+        if std.text.eq_ignore_ascii_case(first, core.modengine.MODS_DIR) {
+            if shared_folder(items) is .Some(second) {
+                for item in mut items { item.rel = item.rel[second.len() + 1..].clone() }
+                name = clean_name(second)
+            }
+        } else {
+            name = clean_name(first)
+        }
+    }
+    Contents { items, name }
+}
+
+/// The folder every file is in, if there is one.
+priv fn shared_folder(items: Vec<Item>) -> Option<str> {
+    let first = items[0].rel.split("/")[0].clone()
+    let prefix = "$first/"
+    for item in items { if !item.rel.starts_with(prefix) { return .None } }
+    .Some(first)
+}
+
+priv fn looks_like_engine(items: Vec<Item>) -> bool {
+    items.any({ item =>
+        let rel = std.text.ascii_lower_str(item.rel)
+        let name = core.settings.file_name(rel)
+        name == "dinput8.dll" || name == "modengine2_launcher.exe" || rel.starts_with("modengine2/")
+    })
+}
+
+/// `raw` with forward slashes, or `.None` when it could end up outside the destination.
+pub fn safe_relative(raw: str) -> Option<str> {
+    let path = raw.replace("\\", "/")
+    if path.starts_with("/") || path.contains("\0") { return .None }
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." || (parts.is_empty() && part.ends_with(":")) { return .None }
+        parts.push(part.clone())
+    }
+    if parts.is_empty() { .None } else { .Some(std.text.join(parts, "/")) }
+}
+
+/// Files that Windows and macOS leave behind.
+priv fn is_junk(rel: str) -> bool {
+    let low = std.text.ascii_lower_str(rel)
+    let name = core.settings.file_name(low)
+    low.starts_with("__macosx/") || name == ".ds_store" || name == "thumbs.db"
+}
+
+priv fn stem(path: str) -> str {
+    let name = core.settings.file_name(path)
+    let ext = core.settings.extension(name)
+    clean_name(if ext.is_empty() { name } else { name[0..name.len() - ext.len() - 1].clone() })
+}
+
+/// A folder name that works on every file system, at most 80 characters long.
+pub fn clean_name(raw: str) -> str {
+    let out = ""
+    for c in raw.chars() {
+        let bad = c < 32 || (c >= 127 && c < 160) || c == '/' || c == '\\' || c == ':' || c == '*' || c == '?'
+            || c == '"' || c == '<' || c == '>' || c == '|'
+        if bad { out.push("-") } else { std.text.push_char(mut out, c) }
+    }
+    let name = out.trim()
+    while name.starts_with(".") { name = name[1..].clone() }
+    while name.ends_with(".") { name = name[0..name.len() - 1].clone() }
+    let short = ""
+    let count: u64 = 0
+    for c in name.trim().chars() {
+        if count < 80 { std.text.push_char(mut short, c) }
+        count += 1
+    }
+    if short.is_empty() { "mod" } else { short }
+}
+
+// Writing files
+
+priv fn real_game_dir(game_dir: str) -> str needs { std.sys.Env, std.sys.Fs } fails { core.settings.Problem } {
+    if game_dir.trim().is_empty() { fail no("Choose the game folder first.") }
+    let game = std.sys.Fs.resolve(core.settings.expand_tilde(game_dir)) catch {
+        e => fail core.settings.problem("Game folder is not accessible", e)
+    }
+    if !core.settings.is_dir(game) { fail no("Game folder not found: $game") }
+    game
+}
+
+priv fn make_dir(path: str) -> () needs { std.sys.Fs } fails { core.settings.Problem } {
+    std.sys.Fs.make_dir_all(path) catch { e => fail core.settings.problem("Could not create $path", e) }
+}
+
+/// Whether anything has this path, a broken symlink included.
+priv fn taken(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)).is_ok() }
+
+/// Unpack `items` below `to` and return their total size. What was written goes away again when
+/// one of them fails, unless it replaced something.
+priv fn unpack_all(a: core.archive.Archive, items: Vec<Item>, to: str, overwrite: bool) -> u64
+    needs { std.sys.Fs } fails { core.settings.Problem }
+{
+    let written: Vec<str> = []
+    errdefer { for i in 0..written.len() { let _ = try std.sys.Fs.remove(written[i]) } }
+    let bytes: u64 = 0
+    for item in items {
+        let target = std.path.join(to, item.rel)
+        make_dir(core.settings.parent(target))?
+        let existed = taken(target)
+        if existed && !overwrite { fail no("$target already exists.") }
+        // Replaced by name, so a symlink in the game folder is never written through.
+        let temp = if existed { "$target.bonfire-new" } else { target.clone() }
+        let fd = std.sys.Fs.open(temp, .CreateNew) catch { e => fail core.settings.problem("Could not write $target", e) }
+        defer std.sys.Fs.close_quiet(move fd)
+        written.push(temp.clone())
+        let e = a.entries[item.index]
+        a.unpack(e, fd) catch { core.archive.BadZip { why } => fail no("Could not extract $target: $why.") }
+        if existed {
+            std.sys.Fs.rename(temp, target) catch { e => fail core.settings.problem("Could not write $target", e) }
+        }
+        bytes += e.size
+    }
+    bytes
+}

@@ -1,0 +1,54 @@
+/// Handing links, folders and logs to the desktop's default apps.
+namespace core.open
+
+/// Files Bonfire may hand to the desktop: logs and text configs, never executables.
+const OPENABLE_EXTENSIONS: [str; 5] = ["log", "toml", "txt", "md", "ini"]
+
+/// Hand a URL or path to the desktop's default handler. False when there is none.
+pub fn xdg_open(target: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    start("xdg-open", [target.clone()]) || start("gio", ["open", target.clone()])
+}
+
+priv fn start(program: str, args: Vec<str>) -> bool needs { std.sys.Env, std.sys.Process } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true
+    }
+    let child = std.sys.spawn_io(core.host.command(program, args), options) catch { _ => return false }
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => true
+        .Err(e) => {
+            let std.sys.IoDetachError { child: left, error: _ } = move e
+            std.sys.IoChild.abort(move left)
+            false
+        }
+    }
+}
+
+/// Resolve `path` and check it may be opened: it must sit inside one of `roots` (after resolving
+/// symlinks) and be a folder or a log or text file.
+pub fn openable_path(roots: Vec<str>, path: str) -> str needs { std.sys.Env, std.sys.Fs } fails { core.settings.Problem } {
+    let target = std.sys.Fs.resolve(core.settings.expand_tilde(path)) catch {
+        e => fail core.settings.problem("$path is not accessible", e)
+    }
+    let allowed = false
+    for root in roots {
+        let real = std.sys.Fs.resolve(root) catch { _ => continue }
+        if inside(real, target) { allowed = true }
+    }
+    if !allowed {
+        fail core.settings.Problem { text: "Bonfire only opens folders inside the game folder or its own config folder." }
+    }
+    if !core.settings.is_dir(target) && !openable_extension(target) {
+        fail core.settings.Problem { text: "Only folders, logs and text configs can be opened from Bonfire." }
+    }
+    target
+}
+
+priv fn openable_extension(path: str) -> bool {
+    let ext = core.settings.extension(path)
+    for allowed in OPENABLE_EXTENSIONS { if ext == allowed { return true } }
+    false
+}
+
+/// Whether the resolved `path` is `root` or sits in it.
+pub fn inside(root: str, path: str) -> bool { path == root || path.starts_with("$root/") }

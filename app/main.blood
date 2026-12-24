@@ -1,0 +1,4 @@
+/// Bonfire: a Dark Souls: Remastered mod launcher for Linux.
+namespace bonfire
+
+pub fn main() -> u8 { 0 }

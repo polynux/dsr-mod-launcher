@@ -1,0 +1,37 @@
+namespace core.words
+
+test "splits like a shell" {
+    assert split("--foo 'arg with space'  \"two words\"")? == ["--foo", "arg with space", "two words"]
+    assert split("a\\ b \"c\\\"d\" \"e\\f\" 'g\\h'")? == ["a b", "c\"d", "e\\f", "g\\h"]
+    assert split("pre'mid'\"end\" ''")? == ["premidend", ""]
+    assert split("a#b #comment\nnext")? == ["a#b", "next"]
+    assert split("a\\\nb \\\n c")? == ["ab", "c"]
+    assert split("trailing\\")? == ["trailing\\"]
+    assert split("  \t\n")? == []
+    assert split("é 'ü'")? == ["é", "ü"]
+}
+
+test "a missing quote is an error" {
+    assert (try split("say 'hello")).is_err()
+    assert (try split("say \"hello\\\"")).is_err()
+}
+
+test "quotes only what needs it" {
+    assert quote("/tmp/a b") == "'/tmp/a b'"
+    assert quote("it's") == "'it'\\''s'"
+    assert quote("dinput8=n,b;winmm=n,b") == "'dinput8=n,b;winmm=n,b'"
+    assert quote("dinput8=n,b") == "dinput8=n,b"
+    assert quote("") == "''"
+}
+
+/// Whatever the words hold, quoting them and splitting the line gives them back.
+test "split undoes quote" (seed: u64, mut random: std.Tape) {
+    let pool: [u32; 12] = ['a', ' ', '\'', '"', '\\', '\n', '#', '$', '\t', '`', 0xe9, ';']
+    let words: Vec<str> = []
+    for _ in 0..random.pick(5) {
+        let word = ""
+        for _ in 0..random.pick(8) { std.text.push_char(mut word, std.text.Char(pool[random.pick(12)])) }
+        words.push(word)
+    }
+    assert split(std.text.join([quote(w) for w in words], " "))? == words
+}

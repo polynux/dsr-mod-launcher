@@ -1,0 +1,71 @@
+namespace core.archive
+
+/// Unpack every file of the ZIP at `path` into memory, through a file on disk.
+priv fn read_all(path: str, scratch: str) -> Vec<(str, Vec<u8>)> needs { std.sys.Fs } fails { std.sys.IoError, BadZip } {
+    let a = open(path, 1000)?
+    defer Archive.close(move a)
+    let out: Vec<(str, Vec<u8>)> = []
+    for e in a.entries {
+        let fd = std.sys.Fs.open(scratch, .Truncate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        a.unpack(e, fd)?
+        out.push((e.name.clone(), std.sys.Fs.read(scratch)?))
+    }
+    out
+}
+
+/// Sizes around the read step, from a few bytes to several steps, compressed or not.
+test "unpacks what the zip package packs" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let sizes: [u64; 8] = [0, 1, STEP - 1, STEP, STEP + 1, 3 * STEP + 17, 40_000, 65_536]
+        let a = zip.Archive.new()
+        let want: Vec<Vec<u8>> = []
+        for i in 0..4u64 {
+            let bytes: Vec<u8> = []
+            let x: u64 = seed * 31 + i + 1
+            for n in 0..sizes[(seed + i * 3) % 8] {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+                bytes.push(if i % 2 == 0 { (x >> 56).to_u8() } else { (n / 100 % 7).to_u8() })
+            }
+            a.put("f$i", bytes, if (seed + i) % 3 == 0 { .Stored } else { .Deflated })?
+            want.push(bytes)
+        }
+        std.sys.Fs.write("${t.path()}/a.zip", zip.Archive.to_bytes(a))?
+        let got = read_all("${t.path()}/a.zip", "${t.path()}/out")?
+        assert got.len() == 4
+        for i in 0..4u64 { assert got[i].0 == "f$i" && got[i].1 == want[i] }
+    }
+}
+
+/// Any change to a ZIP is an error or gives the same files, never a crash or other content.
+test "damage is noticed" (seed: u64) {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a = zip.Archive.new()
+        a.put("a.txt", "swords and shields and swords and shields", .Deflated)?
+        a.put("b.txt", "bonfire", .Stored)?
+        let good = zip.Archive.to_bytes(a)
+        let x: u64 = seed + 1
+        for _ in 0..60 {
+            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+            let bad = good.clone()
+            let at = (x >> 33) % bad.len()
+            if (x >> 20) % 4 == 0 { bad.truncate(at) } else { bad[at] = bad[at] ^ (1u8 << ((x >> 40) % 8).to_u8()) }
+            std.sys.Fs.write("${t.path()}/a.zip", bad)?
+            let got = read_all("${t.path()}/a.zip", "${t.path()}/out") catch { BadZip { .. } => continue, _ => ? }
+            for pair in got {
+                let text = std.text.from_utf8_lossy(pair.1)
+                assert text == "bonfire" || text == "swords and shields and swords and shields"
+            }
+        }
+    }
+}
+
+test "names without the UTF-8 flag use the old character set" {
+    assert entry_name([0x82, 'p', 0x82, 'e'], 0) == "épée"
+    assert entry_name("épée", 0) == "épée"
+    assert entry_name([0xff], 0) == "\u{a0}"
+}

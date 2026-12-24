@@ -1,0 +1,348 @@
+/// Checking the settings, planning the command, and starting the game.
+namespace core.launch
+
+/// Launch logs kept in the log folder; older ones are deleted on each launch.
+const KEPT_LOGS: u64 = 30
+
+/// What Bonfire decides about the environment. A copy it inherited is removed when the plan
+/// leaves it out, for example `Steam*` with Steam integration off.
+const MANAGED: [str; 8] = [
+    "WINEDLLOVERRIDES", "SteamAppId", "SteamGameId", "SteamClientLaunch", "SteamEnv",
+    "WINEPREFIX", "STEAM_COMPAT_DATA_PATH", "STEAM_COMPAT_CLIENT_INSTALL_PATH",
+]
+
+@derive(Eq, Show)
+pub struct Plan {
+    pub program: str
+    pub args: Vec<str>
+    pub env: Vec<(str, str)>
+    pub cwd: str
+    pub target: str
+}
+
+pub fn Plan.var(p: Plan, name: str) -> Option<str> {
+    for pair in p.env { if pair.0 == name { return .Some(pair.1.clone()) } }
+    .None
+}
+
+pub struct Validation {
+    pub errors: Vec<str> = []
+    pub warnings: Vec<str> = []
+    pub overrides: str = ""
+    pub command: str = ""
+    pub game_dir_exists: bool = false
+    pub game_exe_exists: bool = false
+    pub dinput8_present: bool = false
+    pub gamescope_available: bool = false
+}
+
+pub fn validate(s: core.settings.Settings) -> Validation needs { std.sys.Env, std.sys.Fs } {
+    let game = core.settings.expand_tilde(s.game_dir)
+    let v = Validation {
+        overrides: effective_overrides(s)
+        game_dir_exists: core.settings.is_dir(game)
+        game_exe_exists: core.settings.is_file(game_exe(s))
+        dinput8_present: core.settings.is_file(std.path.join(game, "dinput8.dll"))
+        gamescope_available: resolve_executable(s.gamescope_path) is .Some(_)
+    }
+    match move plan(s) {
+        .Ok(p) => v.command = render_command(p)
+        .Err(errors) => v.errors = errors.clone()
+    }
+    let proton = s.runtime == .Proton
+    if v.game_dir_exists && s.use_mod_engine && !v.dinput8_present {
+        v.warnings.push("dinput8.dll was not found in the game folder. Install Simplified ModEngine 2 there, or mods will not load.")
+    }
+    if proton && v.game_dir_exists && !core.settings.is_dir(std.path.join(core.settings.expand_tilde(s.compat_data), "pfx")) {
+        v.warnings.push("The Proton prefix does not exist yet. Proton will create it on the first launch.")
+    }
+    if proton && s.steam_integration && !steam_ready(s) {
+        v.warnings.push("Steam integration is on, but no Steam root was found. The game will launch without Steamworks environment variables.")
+    }
+    if s.args.contains("%command%") {
+        v.warnings.push("Arguments are passed directly to the game executable, not to a shell. Remove `%command%`.")
+    }
+    v
+}
+
+priv fn steam_ready(s: core.settings.Settings) -> bool needs { std.sys.Env, std.sys.Fs } {
+    s.steam_integration && core.settings.is_dir(core.settings.expand_tilde(s.steam_root))
+}
+
+/// The command the settings stand for, or every reason there is none.
+pub fn plan(s: core.settings.Settings) -> Result<Plan, Vec<str>> needs { std.sys.Env, std.sys.Fs } {
+    let errors: Vec<str> = []
+    let game = core.settings.expand_tilde(s.game_dir)
+    if game.is_empty() { errors.push("Choose the Dark Souls: Remastered game folder.") }
+    else if !core.settings.is_dir(game) { errors.push("Game folder not found: $game") }
+
+    let target = match s.launch_target {
+        .Game => game_exe(s)
+        .Bootstrap => loader_exe(s)
+    }
+    if target.is_empty() { errors.push("Choose the executable to launch.") }
+    else if !core.settings.is_file(target) { errors.push("Launch target not found: $target") }
+
+    let extra = core.words.split(s.args) catch {
+        core.words.MissingQuote {} => { errors.push("Could not parse arguments: missing closing quote"); [] }
+    }
+
+    let env: Vec<(str, str)> = []
+    let overrides = effective_overrides(s)
+    if !overrides.is_empty() { env.push(("WINEDLLOVERRIDES", overrides)) }
+
+    let program = ""
+    let args: Vec<str> = []
+    match s.runtime {
+        .Proton => {
+            if resolve_proton(s.proton_path) is .Some(script) { program = script.clone() }
+            else { errors.push("Choose a Proton install (the `proton` script inside your Proton folder).") }
+            let compat = core.settings.expand_tilde(s.compat_data)
+            if compat.is_empty() {
+                errors.push("Choose a Proton compat-data folder (usually steamapps/compatdata/570940).")
+            } else {
+                env.push(("STEAM_COMPAT_DATA_PATH", compat.clone()))
+            }
+            // Proton's script always reads this one, even when Steam isn't wanted. Any existing
+            // folder will do, so Steam itself is not a requirement.
+            let steam = steam_ready(s)
+            let client = if steam { core.settings.expand_tilde(s.steam_root) } else { core.settings.parent(program) }
+            env.push(("STEAM_COMPAT_CLIENT_INSTALL_PATH", if core.settings.is_dir(client) { client } else { compat }))
+            if steam {
+                env.push(("SteamAppId", s.app_id()))
+                env.push(("SteamGameId", s.app_id()))
+                env.push(("SteamClientLaunch", "1"))
+                env.push(("SteamEnv", "1"))
+            }
+            args.push("run")
+        }
+        .Wine => {
+            if resolve_executable(s.proton_path) is .Some(wine) { program = wine.clone() }
+            else { errors.push("Choose a Wine binary.") }
+            let prefix = core.settings.expand_tilde(s.prefix())
+            if !prefix.is_empty() { env.push(("WINEPREFIX", prefix)) }
+        }
+    }
+    args.push(target.clone())
+    args.append_cloned(extra)
+
+    if s.use_mod_engine {
+        let config = core.modengine.config_path(s)
+        let folder = core.settings.parent(config)
+        if !core.settings.is_dir(folder) {
+            errors.push("The Mod Engine config folder does not exist: ${if folder.is_empty() { config } else { folder }}")
+        }
+    }
+
+    let loader_dir = core.settings.parent(target)
+    let cwd = if s.launch_target == .Bootstrap && core.settings.is_dir(loader_dir) { loader_dir } else { game }
+
+    if s.use_gamescope {
+        let wrapper = gamescope_arguments(s, mut errors)
+        if resolve_executable(s.gamescope_path) is .Some(gamescope) {
+            wrapper.push("--")
+            wrapper.push(program)
+            wrapper.append_cloned(args)
+            program = gamescope.clone()
+            args = wrapper
+        } else {
+            errors.push("Choose the gamescope binary (install gamescope or set its path).")
+        }
+    }
+    if !errors.is_empty() { return .Err(errors) }
+    .Ok(Plan { program, args, env, cwd, target })
+}
+
+priv fn gamescope_arguments(s: core.settings.Settings, mut errors: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = []
+    size_arguments(mut args, mut errors, s.gamescope_output_width, s.gamescope_output_height, "-W", "-H", "Gamescope output resolution")
+    size_arguments(mut args, mut errors, s.gamescope_game_width, s.gamescope_game_height, "-w", "-h", "Gamescope game resolution")
+    if s.gamescope_fps > 1000 { errors.push("Gamescope frame rate must be between 1 and 1000.") }
+    else if s.gamescope_fps > 0 {
+        args.push("-r")
+        args.push("${s.gamescope_fps}")
+    }
+    match s.gamescope_screen {
+        .Windowed => {}
+        .Borderless => args.push("-b")
+        .Fullscreen => args.push("-f")
+    }
+    if s.gamescope_grab_keyboard { args.push("-g") }
+    if s.gamescope_grab_mouse { args.push("--force-grab-cursor") }
+    let extra = core.words.split(s.gamescope_extra_args) catch {
+        core.words.MissingQuote {} => {
+            errors.push("Could not parse extra gamescope arguments: missing closing quote")
+            []
+        }
+    }
+    if extra.contains("--") {
+        errors.push("Extra gamescope arguments must not contain `--`; Bonfire adds the separator itself.")
+    } else {
+        args.append_cloned(extra)
+    }
+    args
+}
+
+priv fn size_arguments(mut args: Vec<str>, mut errors: Vec<str>, w: u32, h: u32, w_flag: str, h_flag: str, label: str) {
+    if w == 0 && h == 0 { return }
+    if w == 0 || h == 0 {
+        errors.push("$label needs both width and height, or leave both at 0.")
+        return
+    }
+    if w > 16384 || h > 16384 {
+        errors.push("$label is too large (maximum 16384x16384).")
+        return
+    }
+    args.push(w_flag.clone())
+    args.push("$w")
+    args.push(h_flag.clone())
+    args.push("$h")
+}
+
+pub fn effective_overrides(s: core.settings.Settings) -> str { merge_overrides(s.dll_overrides, s.use_mod_engine) }
+
+/// The DLL overrides with Mod Engine's own first, in place of any other `dinput8` entry.
+pub fn merge_overrides(raw: str, mod_engine: bool) -> str {
+    if !mod_engine { return raw.trim() }
+    let entries: Vec<str> = ["dinput8=n,b"]
+    for part in raw.split(";") {
+        let entry = part.trim()
+        let name = std.text.ascii_lower_str(entry.split("=")[0].trim())
+        if !entry.is_empty() && name != "dinput8" && name != "dinput8.dll" { entries.push(entry) }
+    }
+    std.text.join(entries, ";")
+}
+
+pub fn render_command(p: Plan) -> str {
+    let parts: Vec<str> = []
+    if !p.cwd.is_empty() { parts.push("cd ${core.words.quote(p.cwd)} &&") }
+    for pair in p.env { parts.push("${pair.0}=${core.words.quote(pair.1)}") }
+    parts.push(core.words.quote(p.program))
+    for arg in p.args { parts.push(core.words.quote(arg)) }
+    std.text.join(parts, " ")
+}
+
+priv fn game_exe(s: core.settings.Settings) -> str needs { std.sys.Env } {
+    let set = s.game_exe.trim()
+    let raw = if set.is_empty() { core.settings.DEFAULT_GAME_EXE } else { set }
+    core.settings.under(core.settings.expand_tilde(s.game_dir), core.settings.expand_tilde(raw))
+}
+
+priv fn loader_exe(s: core.settings.Settings) -> str needs { std.sys.Env } {
+    let path = core.settings.expand_tilde(s.bootstrap_exe)
+    if path.is_empty() { return "" }
+    core.settings.under(core.settings.expand_tilde(s.game_dir), path)
+}
+
+priv fn resolve_proton(raw: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = core.settings.expand_tilde(raw)
+    if core.settings.is_dir(path) { return core.detect.proton_script(path) }
+    resolve_executable(raw)
+}
+
+priv fn resolve_executable(raw: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let path = core.settings.expand_tilde(raw)
+    if path.is_empty() { return .None }
+    if core.settings.is_file(path) { return .Some(path) }
+    if path.contains("/") { .None } else { core.settings.which(path) }
+}
+
+// Starting the game
+
+/// A game Bonfire started and is waiting for.
+pub linear struct Game {
+    priv child: std.sys.IoChild
+    pub pid: u32
+    pub log: str
+}
+
+/// The environment of the child: this process's, cleaned, with the plan's on top.
+pub fn child_env(p: Plan) -> Vec<str> needs { std.sys.Env } { core.host.environment(p.env, MANAGED) }
+
+/// Start the planned process with its output going to a fresh log file.
+pub fn start(s: core.settings.Settings, config_dir: str) -> Game
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process } fails { core.settings.Problem }
+{
+    let p = match move plan(s) {
+        .Ok(p) => p.clone()
+        .Err(errors) => fail core.settings.Problem { text: std.text.join(errors, "\n") }
+    }
+    if p.var("STEAM_COMPAT_DATA_PATH") is .Some(compat) {
+        std.sys.Fs.make_dir_all(compat) catch { e => fail core.settings.problem("Could not create the Proton prefix folder", e) }
+    }
+    let logs = std.path.join(config_dir, "logs")
+    std.sys.Fs.make_dir_all(logs) catch { e => fail core.settings.problem("Could not create the log folder", e) }
+    prune_logs(logs, KEPT_LOGS - 1)
+
+    let ms = std.time.wall_ns().to_u64() / 1_000_000
+    let secs = ms / 1000
+    let log = std.path.join(logs, "launch-$secs-${three_digits(ms % 1000)}.log")
+    let command = render_command(p)
+    let head = "# Bonfire launch, unix time $secs\n# $command\n# cwd: ${p.cwd}\n# target: ${p.target}\n\n"
+    std.sys.write_text(log, head) catch { e => fail core.settings.problem("Could not write $log", e) }
+
+    let c = std.sys.command(p.program)
+    c.args = p.args.clone()
+    c.cwd = p.cwd.clone()
+    c.env = .Some(child_env(p))
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .MergeStdout
+        own_group: true, reset_sigpipe: true, detached: true
+    }
+    let child = std.sys.spawn_io(c, options) catch {
+        e => fail core.settings.Problem { text: "Could not start ${p.program}: ${e.kind.message()}\nThe command was: $command" }
+    }
+    let pid = child.pid()
+    Game { child: move child, pid, log }
+}
+
+priv fn three_digits(n: u64) -> str {
+    if n < 10 { "00$n" } else if n < 100 { "0$n" } else { "$n" }
+}
+
+/// Whether the game is still going, or how it ended.
+pub enum Watch { Running, Ended { code: Option<u8> } }
+
+pub fn Game.poll(mut g: Game) -> Watch {
+    let exit = g.child.try_wait() catch { _ => return .Ended { code: .None } }
+    match exit {
+        .None => .Running
+        .Some(.Code { code }) => .Ended { code: .Some(code) }
+        .Some(_) => .Ended { code: .None }
+    }
+}
+
+/// Let go of the game. It keeps running if it hasn't ended.
+pub fn Game.release(move g: Game) needs { std.sys.Process } {
+    let Game { child, pid: _, log: _ } = move g
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let std.sys.IoDetachError { child: left, error: _ } = move e
+            std.sys.IoChild.abort(move left)
+        }
+    }
+}
+
+/// The last line of a log.
+pub fn log_exit(log: str, code: Option<u8>) needs { std.sys.Fs } {
+    let line = if code is .Some(n) { "\n# Process exited with code $n\n" } else { "\n# Process ended without an exit code\n" }
+    let fd = std.sys.Fs.open(log, .Append) catch { _ => return }
+    let _ = try std.sys.Fs.write_all(fd, line)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// Delete the oldest `launch-*.log` files so at most `keep` remain.
+pub fn prune_logs(dir: str, keep: u64) needs { std.sys.Fs } {
+    let logs: Vec<(i64, str)> = []
+    let found = std.sys.Fs.list(dir) catch { _ => return }
+    for e in found {
+        if !e.name.starts_with("launch-") || !e.name.ends_with(".log") { continue }
+        let path = std.path.join(dir, e.name)
+        let st = std.sys.Fs.stat(path) catch { _ => continue }
+        logs.push((st.modified.ns, path))
+    }
+    if logs.len() <= keep { return }
+    logs.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else { a.0.cmp(b.0) } }
+    for i in 0..logs.len() - keep { let _ = try std.sys.Fs.remove(logs[i].1) }
+}

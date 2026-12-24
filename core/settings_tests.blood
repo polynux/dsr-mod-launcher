@@ -1,0 +1,49 @@
+namespace core.settings
+
+test "old settings files default to Steam integration" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.write_text(t.join("settings.json")?, "{\"gameDir\":\"/games/DSR\"}")?
+        let .Found { settings } = load(t.path()) else { fail Problem { text: "not loaded" } }
+        assert settings.game_dir == "/games/DSR"
+        assert settings.steam_integration
+        assert settings.runtime == .Proton
+        assert settings.game_exe == DEFAULT_GAME_EXE
+        assert !settings.use_gamescope
+        assert settings.gamescope_screen == .Windowed
+        assert settings.gamescope_output_width == 1920
+        assert settings.prefix().ends_with(".local/share/bonfire/wineprefix")
+    }
+}
+
+test "saves and loads settings" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = Settings {
+            game_dir: "/games/DSR", wine_prefix: .Some("/prefixes/DSR"), steam_integration: false
+            runtime: .Wine, enabled_mods: ["mods/One \"two\""], gamescope_screen: .Fullscreen
+        }
+        save(s, t.path())?
+        let .Found { settings } = load(t.path()) else { fail Problem { text: "not loaded" } }
+        assert settings == s
+        let text = std.sys.Fs.read_text(t.join("settings.json")?)?
+        assert text.contains("\"gameDir\": \"/games/DSR\"")
+        assert text.contains("\"runtime\": \"wine\"")
+        assert text.contains("\"gamescopeScreen\": \"fullscreen\"")
+    }
+}
+
+test "path helpers" {
+    assert file_name("/opt/GE-Proton/proton") == "proton"
+    assert file_name("/opt/GE-Proton/") == "GE-Proton"
+    assert file_name("") == ""
+    assert extension("/a/B.DLL") == "dll"
+    assert extension("/a.b/c") == ""
+    assert extension(".hidden") == ""
+    provide { std.sys.Host } {
+        assert expand_tilde(" ~/x ") == std.path.join(home_dir(), "x")
+        assert expand_tilde("/a b") == "/a b"
+    }
+}

@@ -1,0 +1,47 @@
+/// Starting host programs (Proton, Wine, gamescope, xdg-open) from inside an AppImage.
+///
+/// The AppImage runtime points `LD_LIBRARY_PATH`, `XDG_DATA_DIRS` and friends at the files under
+/// `$APPDIR`. Children that inherit those variables load the wrong libraries: Proton's Python,
+/// Wine, gamescope and the browser can crash. Every child therefore gets a cleaned environment.
+namespace core.host
+
+/// Variables the AppImage runtime adds that mean nothing to child processes.
+const APPIMAGE_MARKERS: [str; 4] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD"]
+
+/// The value `value` has outside the AppImage at `appdir`; `.None` when nothing is left of it.
+pub fn outside(key: str, value: str, appdir: str) -> Option<str> {
+    let root = appdir.clone()
+    while root.ends_with("/") { root = root[0..root.len() - 1].clone() }
+    if root.is_empty() { return .Some(value.clone()) }
+    for marker in APPIMAGE_MARKERS { if key == marker { return .None } }
+    if !value.contains(root) { return .Some(value.clone()) }
+    let inside = "$root/"
+    let kept = [part.clone() for part in value.split(":") if !part.is_empty() && part != root && !part.starts_with(inside)]
+    if kept.is_empty() { .None } else { .Some(std.text.join(kept, ":")) }
+}
+
+/// This process's environment as `KEY=VALUE`, without the AppImage's entries, without `remove`,
+/// and with `set` on top.
+pub fn environment(set: [(str, str)], remove: [str]) -> Vec<str> needs { std.sys.Env } {
+    let appdir = std.sys.Env.var("APPDIR") ?? ""
+    let out: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        // A child gets its environment as text, so an entry that isn't text can't be passed on.
+        let key = std.bytes.to_str(entry.key) catch { _ => continue }
+        let value = std.bytes.to_str(entry.value) catch { _ => continue }
+        if remove.any({ k => k == key }) || set.any({ pair => pair.0 == key }) { continue }
+        if outside(key, value, appdir) is .Some(v) { out.push("$key=$v") }
+    }
+    for pair in set { out.push("${pair.0}=${pair.1}") }
+    out
+}
+
+/// A command for the program with a cleaned environment and no output.
+pub fn command(program: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let c = std.sys.command(program)
+    c.args = args.clone()
+    c.env = .Some(environment([], []))
+    c.stdout = .Null
+    c.stderr = .Null
+    c
+}

@@ -1,0 +1,160 @@
+/// Mod folders, DLL mods, and the `modengine.toml` Bonfire writes from them.
+namespace core.modengine
+
+pub const MODS_DIR: str = "mods"
+pub const ACTIVE_DLL_DIR: str = "dllMods"
+pub const INACTIVE_DLL_DIR: str = "InactiveDLLs"
+
+@derive(Eq, Show)
+pub struct ModInfo {
+    pub name: str
+    /// Relative to the game folder, for example `mods/classic bonfire`.
+    pub path: str
+    pub enabled: bool
+}
+
+@derive(Eq, Show)
+pub struct DllFile { pub name: str, pub path: str }
+
+@derive(Eq, Show)
+pub struct DllMods { pub active: Vec<DllFile> = [], pub inactive: Vec<DllFile> = [] }
+
+pub fn config_path(s: core.settings.Settings) -> str needs { std.sys.Env } {
+    let set = s.modengine_config.trim()
+    let raw = if set.is_empty() { "modengine.toml" } else { set }
+    core.settings.under(core.settings.expand_tilde(s.game_dir), core.settings.expand_tilde(raw))
+}
+
+priv fn entries(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found = std.sys.Fs.list(dir) catch { _ => return [] }
+    [e.name.clone() for e in found]
+}
+
+priv fn by_name(a: str, b: str) -> Ordering { std.text.lower(a).cmp(std.text.lower(b)) }
+
+pub fn scan_mods(game_dir: str, enabled_mods: Vec<str>) -> Vec<ModInfo> needs { std.sys.Env, std.sys.Fs } {
+    if game_dir.trim().is_empty() { return [] }
+    let root = std.path.join(core.settings.expand_tilde(game_dir), MODS_DIR)
+    let on = [slashes(e) for e in enabled_mods]
+    let mods: Vec<ModInfo> = []
+    for name in entries(root) {
+        // Hidden folders include Bonfire's own `.name.install-*` staging folders.
+        if name.starts_with(".") || !core.settings.is_dir(std.path.join(root, name)) { continue }
+        let path = "$MODS_DIR/$name"
+        let enabled = on.contains(path)
+        mods.push(ModInfo { name: name.clone(), path, enabled })
+    }
+    mods.sort_by { a, b => by_name(a.name, b.name) }
+    mods
+}
+
+/// A saved mod path with forward slashes and none at the end.
+priv fn slashes(path: str) -> str {
+    let out = path.replace("\\", "/")
+    while out.ends_with("/") { out = out[0..out.len() - 1].clone() }
+    out
+}
+
+pub fn scan_dlls(game_dir: str) -> DllMods needs { std.sys.Env, std.sys.Fs } {
+    if game_dir.trim().is_empty() { return DllMods {} }
+    let game = core.settings.expand_tilde(game_dir)
+    DllMods {
+        active: scan_dll_dir(std.path.join(game, ACTIVE_DLL_DIR))
+        inactive: scan_dll_dir(std.path.join(game, INACTIVE_DLL_DIR))
+    }
+}
+
+priv fn scan_dll_dir(dir: str) -> Vec<DllFile> needs { std.sys.Fs } {
+    let files: Vec<DllFile> = []
+    for name in entries(dir) {
+        let path = std.path.join(dir, name)
+        if core.settings.extension(name) == "dll" && core.settings.is_file(path) {
+            files.push(DllFile { name: name.clone(), path })
+        }
+    }
+    files.sort_by { a, b => by_name(a.name, b.name) }
+    files
+}
+
+pub fn set_dll_active(game_dir: str, path: str, active: bool) -> () needs { std.sys.Env, std.sys.Fs } fails { core.settings.Problem } {
+    let game = std.sys.Fs.resolve(core.settings.expand_tilde(game_dir)) catch {
+        e => fail core.settings.problem("Game folder is not accessible", e)
+    }
+    let source = std.sys.Fs.resolve(core.settings.expand_tilde(path)) catch {
+        e => fail core.settings.problem("DLL not found", e)
+    }
+    if !core.open.inside(game, source) { fail core.settings.Problem { text: "That DLL is not inside the game folder." } }
+    if core.settings.extension(source) != "dll" { fail core.settings.Problem { text: "Only .dll files can be managed here." } }
+
+    let folder = core.settings.parent(source)
+    let on = std.path.join(game, ACTIVE_DLL_DIR)
+    let off = std.path.join(game, INACTIVE_DLL_DIR)
+    if folder != on && folder != off { fail core.settings.Problem { text: "That DLL is not in dllMods/ or InactiveDLLs/." } }
+    let target_dir = if active { on } else { off }
+    if folder == target_dir { return }
+
+    std.sys.Fs.make_dir_all(target_dir) catch { e => fail core.settings.problem("Could not create $target_dir", e) }
+    let name = core.settings.file_name(source).clone()
+    let target = std.path.join(target_dir, name)
+    if core.settings.exists(target) {
+        let place = if active { ACTIVE_DLL_DIR } else { INACTIVE_DLL_DIR }
+        fail core.settings.Problem { text: "$place/ already contains $name. Remove or rename one of them first." }
+    }
+    std.sys.Fs.rename(source, target) catch { e => fail core.settings.problem("Could not move $source", e) }
+}
+
+/// `text` as a TOML basic string.
+pub fn toml_string(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        if c == '"' { out.push("\\\"") }
+        else if c == '\\' { out.push("\\\\") }
+        else if c < 32 || c == 127 {
+            out.push("\\u00")
+            out.push(hex(c >> 4))
+            out.push(hex(c & 15))
+        }
+        else { std.text.push_char(mut out, c) }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn hex(n: u32) -> str {
+    let at = n.to_u64()
+    let digit: str = "0123456789ABCDEF"[at..at + 1].clone()
+    digit
+}
+
+pub fn render_config(mods: Vec<ModInfo>) -> str {
+    let out = """
+        [modengine]
+        debug = false
+        external_dlls = []
+
+        [extension.mod_loader]
+        enabled = true
+        loose_params = false
+
+        """
+    for m in mods {
+        out.push("[[extension.mod_loader.mods]]\n")
+        out.push("enabled = ${m.enabled}\n")
+        out.push("name = ${toml_string(m.name)}\n")
+        out.push("path = ${toml_string(m.path)}\n\n")
+    }
+    out.push("[extension.scylla_hide]\nenabled = false\n")
+    out
+}
+
+/// Write the config from the mods in the game folder, and return where it went.
+pub fn write_config(s: core.settings.Settings) -> str needs { std.sys.Env, std.sys.Fs } fails { core.settings.Problem } {
+    if s.game_dir.trim().is_empty() {
+        fail core.settings.Problem { text: "Choose the game folder before writing a Mod Engine config." }
+    }
+    let target = config_path(s)
+    let folder = core.settings.parent(target)
+    if !core.settings.is_dir(folder) { fail core.settings.Problem { text: "Config folder does not exist: $folder" } }
+    core.settings.replace_file(target, render_config(scan_mods(s.game_dir, s.enabled_mods)))?
+    target
+}

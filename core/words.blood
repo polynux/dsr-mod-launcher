@@ -1,0 +1,66 @@
+/// Splitting and quoting command lines the way a shell does, without any expansion.
+namespace core.words
+
+@derive(Copy, Eq, Show)
+pub struct MissingQuote {}
+
+@derive(Copy, Eq)
+enum At { Gap, Word, Single, Double, Comment }
+
+/// Split `line` into words. Quotes and backslashes work as in a POSIX shell, `#` starts a
+/// comment at the start of a word, and everything a shell would expand stays as it is.
+pub fn split(line: str) -> Vec<str> fails { MissingQuote } {
+    let words: Vec<str> = []
+    let word = ""
+    let at: At = .Gap
+    let escaped = false
+    for c in line.chars() {
+        if escaped {
+            escaped = false
+            if at == .Double && !(c == '$' || c == '`' || c == '"' || c == '\\' || c == '\n') { word.push("\\") }
+            if c == '\n' { continue }
+            if at == .Gap { at = .Word }
+            std.text.push_char(mut word, c)
+            continue
+        }
+        let blank = c == ' ' || c == '\t' || c == '\n'
+        match at {
+            .Comment => if c == '\n' { at = .Gap }
+            .Single => if c == '\'' { at = .Word } else { std.text.push_char(mut word, c) }
+            .Double => if c == '"' { at = .Word } else if c == '\\' { escaped = true } else { std.text.push_char(mut word, c) }
+            .Gap | .Word => {
+                if blank {
+                    if at == .Word { words.push(std.mem.take(mut word)) }
+                    at = .Gap
+                }
+                else if c == '#' && at == .Gap { at = .Comment }
+                else if c == '\'' { at = .Single }
+                else if c == '"' { at = .Double }
+                else if c == '\\' { escaped = true }
+                else {
+                    at = .Word
+                    std.text.push_char(mut word, c)
+                }
+            }
+        }
+    }
+    if at == .Single || at == .Double { fail MissingQuote {} }
+    if escaped { word.push("\\") }
+    if at == .Word || escaped { words.push(word) }
+    words
+}
+
+/// `value` as one shell word, quoted only when it has to be.
+pub fn quote(value: str) -> str {
+    let plain = !value.is_empty()
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        let safe = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+            || c == '/' || c == '.' || c == '_' || c == '-' || c == ':' || c == '+' || c == '@'
+            || c == '%' || c == '=' || c == ','
+        if !safe { plain = false }
+    }
+    if plain { return value.clone() }
+    let inner = value.replace("'", "'\\''")
+    "'$inner'"
+}

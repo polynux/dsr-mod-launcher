@@ -1,0 +1,182 @@
+namespace core.install
+
+/// Write a ZIP of `files` (name and content) with the reference `zip` package.
+priv fn zip_with(path: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError, zip.Error } {
+    let a = zip.Archive.new()
+    for i in 0..files.len() { a.put(files[i].0, files[i].1, if i % 2 == 0 { .Deflated } else { .Stored })? }
+    std.sys.Fs.write(path, zip.Archive.to_bytes(a))?
+}
+
+priv fn game(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$root/DARK SOULS REMASTERED"
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+test "installs a folder mod with a single root" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        let z = "${t.path()}/Classic Bonfire.zip"
+        zip_with(z, [("Classic Bonfire/chr/c0000.anibnd.dcx", "one"), ("Classic Bonfire/readme.txt", "two!"), ("Classic Bonfire/.DS_Store", "junk")])?
+        let got = install_mod(g, z)?
+        assert got == ModInstall { name: "Classic Bonfire", path: "mods/Classic Bonfire", kind: .Folder, files: 2, bytes: 7 }
+        assert std.sys.Fs.read_text("$g/mods/Classic Bonfire/chr/c0000.anibnd.dcx")? == "one"
+        assert std.sys.Fs.read_text("$g/mods/Classic Bonfire/readme.txt")? == "two!"
+        assert std.sys.Fs.list("$g/mods")?.len() == 1
+
+        // The same mod again is refused, and the first copy stays.
+        let again = try install_mod(g, z)
+        assert again is .Err(e) && e.text.contains("already exists")
+        assert core.settings.is_file("$g/mods/Classic Bonfire/readme.txt")
+    }
+}
+
+test "names a mod after the right folder" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        zip_with("${t.path()}/a.zip", [("mods/Re-Remastered/chr/x.dcx", "1"), ("mods/Re-Remastered/readme.txt", "2")])?
+        assert install_mod(g, "${t.path()}/a.zip")?.path == "mods/Re-Remastered"
+        assert core.settings.is_file("$g/mods/Re-Remastered/chr/x.dcx")
+        zip_with("${t.path()}/Loose files.zip", [("chr/x.dcx", "1"), ("parts/y.dcx", "2")])?
+        assert install_mod(g, "${t.path()}/Loose files.zip")?.path == "mods/Loose files"
+        zip_with("${t.path()}/Two.zip", [("mods/A/x", "1"), ("mods/B/y", "2")])?
+        assert install_mod(g, "${t.path()}/Two.zip")?.path == "mods/Two"
+        assert core.settings.is_file("$g/mods/Two/A/x")
+    }
+}
+
+test "installs an archive of DLLs into dllMods" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        let z = "${t.path()}/SeamlessCoop.zip"
+        zip_with(z, [("SeamlessCoop.dll", "dll"), ("extra.DLL", "dll2")])?
+        let got = install_mod(g, z)?
+        assert got.kind == .Dll && got.path == "dllMods" && got.name == "SeamlessCoop"
+        assert core.settings.is_file("$g/dllMods/SeamlessCoop.dll") && core.settings.is_file("$g/dllMods/extra.DLL")
+        assert (try install_mod(g, z)).is_err()
+        zip_with(z, [("a.dll", "1"), ("A.dll", "2")])?
+        assert (try install_mod(g, z)).is_err()
+    }
+}
+
+test "refuses paths that leave the folder, and writes nothing" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        for name in ["../escape.dll", "a/../../escape", "/etc/escape", "C:/escape", "..\\escape"] {
+            zip_with("${t.path()}/evil.zip", [("ok/file.txt", "ok"), (name.clone(), "bad")])?
+            let got = try install_mod(g, "${t.path()}/evil.zip")
+            assert got is .Err(e) && e.text.starts_with("Unsafe path")
+        }
+        assert !core.settings.exists("$g/mods") && !core.settings.exists("${t.path()}/escape.dll")
+    }
+}
+
+test "refuses symlinks" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        let a = zip.Archive.new()
+        a.put_entry(zip.Entry {
+            path: "Mod/link", method: .Stored, crc32: std.hash.crc32("/etc"), uncompressed_size: 4
+            raw_compressed: std.bytes.of_str("/etc"), version_made_by: 0x031e, external_attrs: 0xa1ff_0000
+        })?
+        std.sys.Fs.write("${t.path()}/link.zip", zip.Archive.to_bytes(a))?
+        let got = try install_mod(g, "${t.path()}/link.zip")
+        assert got is .Err(e) && e.text.contains("symlink")
+    }
+}
+
+test "installs Mod Engine and leaves the mod folders alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        let z = "${t.path()}/SimplifiedModEngine2.zip"
+        zip_with(z, [("Simplified ModEngine 2/dinput8.dll", "engine"), ("Simplified ModEngine 2/modengine.toml", "config"),
+            ("Simplified ModEngine 2/mods/README.txt", "readme"), ("Simplified ModEngine 2/modengine2/modengine2.dll", "core")])?
+        let got = install_engine(g, z, false)?
+        assert got.files == 3 && got.dinput8_present
+        for file in ["modengine.toml", "dinput8.dll", "modengine2/modengine2.dll"] { assert core.settings.is_file("$g/$file") }
+        assert !core.settings.exists("$g/mods/README.txt")
+        for dir in ["mods", "dllMods", "InactiveDLLs"] { assert core.settings.is_dir("$g/$dir") }
+
+        // A mod it is not, and the mod installer says so.
+        let got = try install_mod(g, z)
+        assert got is .Err(e) && e.text.contains("Install Mod Engine")
+    }
+}
+
+test "replaces engine files only when asked, and never the config" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        let z = "${t.path()}/engine.zip"
+        zip_with(z, [("readme.txt", "no")])?
+        assert (try install_engine(g, z, false)).is_err()
+        std.sys.write_text("$g/modengine.toml", "bonfire")?
+        zip_with(z, [("dinput8.dll", "one"), ("modengine.toml", "archive")])?
+        assert install_engine(g, z, false)?.files == 1
+        zip_with(z, [("dinput8.dll", "two"), ("modengine.toml", "archive")])?
+        assert (try install_engine(g, z, false)).is_err()
+        assert std.sys.Fs.read_text("$g/dinput8.dll")? == "one"
+        let _ = install_engine(g, z, true)?
+        assert std.sys.Fs.read_text("$g/dinput8.dll")? == "two"
+        assert std.sys.Fs.read_text("$g/modengine.toml")? == "bonfire"
+    }
+}
+
+test "never replaces the game executable" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        zip_with("${t.path()}/bad.zip", [("dinput8.dll", "engine"), ("DarkSoulsRemastered.exe", "replaced")])?
+        let got = try install_engine(g, "${t.path()}/bad.zip", true)
+        assert got is .Err(e) && e.text.contains("game executable")
+        assert !core.settings.exists("$g/dinput8.dll")
+    }
+}
+
+/// A file whose content doesn't match its checksum stops the install and leaves nothing behind.
+test "a damaged archive leaves nothing behind" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let g = game(t.path())?
+        for method in [zip.Method.Stored, zip.Method.Deflated] {
+            let a = zip.Archive.new()
+            a.put("Mod/good.txt", "fine", .Stored)?
+            let raw = if method == .Stored { std.bytes.of_str("swords") } else { std.compress.deflate.deflate("swords") }
+            a.put_entry(zip.Entry { path: "Mod/bad.txt", method, crc32: 1, uncompressed_size: 6, raw_compressed: raw })?
+            std.sys.Fs.write("${t.path()}/bad.zip", zip.Archive.to_bytes(a))?
+            let got = try install_mod(g, "${t.path()}/bad.zip")
+            assert got is .Err(e) && e.text.contains("damaged")
+            assert std.sys.Fs.list("$g/mods")?.is_empty()
+        }
+        for text in ["", "PK", "not a zip at all, only some text"] {
+            std.sys.write_text("${t.path()}/bad.zip", text)?
+            assert (try install_mod(g, "${t.path()}/bad.zip")).is_err()
+        }
+        std.sys.write_text("${t.path()}/mod.7z", "x")?
+        let got = try install_mod(g, "${t.path()}/mod.7z")
+        assert got is .Err(e) && e.text.contains("7z and RAR")
+    }
+}
+
+test "cleans names" {
+    assert clean_name(" ..a/b:c.. ") == "a-b-c"
+    assert clean_name("...") == "mod"
+    assert clean_name("é".repeat(100)) == "é".repeat(80)
+    assert safe_relative("a\\b//./c") == .Some("a/b/c")
+    assert safe_relative("./") is .None
+}

@@ -1,0 +1,70 @@
+namespace core.detect
+
+test "parses Steam library paths" {
+    let vdf = """
+        "libraryfolders"
+        {
+            "0"
+            {
+                "path"        "/home/player/.local/share/Steam"
+                "label"        ""
+            }
+            "1"
+            {
+                "path"        "/run/media/player/Ext. HDD/Steam"
+            }
+        }
+        """
+    assert parse_library_paths(vdf) == ["/home/player/.local/share/Steam", "/run/media/player/Ext. HDD/Steam"]
+    assert parse_library_paths("\"path\"\t\t\"/mnt/My\\\\ Drive/Steam\"") == ["/mnt/My\\ Drive/Steam"]
+    assert parse_library_paths("\"path\" \"unterminated") == []
+}
+
+/// A whole made-up home folder: Steam behind a symlink, a second library, two Protons.
+test "finds the game, its prefix and every Proton once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let home = std.sys.Fs.resolve(t.path())?
+        let steam = "$home/.local/share/Steam"
+        let extra = "$home/games"
+        for dir in ["$steam/steamapps/common/Proton 9.0", "$steam/compatibilitytools.d/GE-Proton9-20/files/bin",
+            "$extra/steamapps/common/DARK SOULS REMASTERED", "$extra/steamapps/compatdata/570940", "$home/.steam"] {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        std.sys.Fs.symlink(steam, "$home/.steam/steam")?
+        std.sys.write_text("$steam/steamapps/common/Proton 9.0/proton", "")?
+        std.sys.write_text("$steam/compatibilitytools.d/GE-Proton9-20/files/bin/proton", "")?
+        std.sys.write_text("$steam/steamapps/libraryfolders.vdf", "\"path\" \"$extra\"\n\"path\" \"/nowhere\"")?
+        let env = std.sys.EnvMap.from([("HOME", home.clone()), ("PATH", "")])?
+        provide { std.sys.Env.Fixed(env) } {
+            let found = detect(core.settings.Settings.fresh())
+            assert found.steam_roots == [steam]
+            assert found.game_dirs == ["$extra/steamapps/common/DARK SOULS REMASTERED"]
+            assert found.compat_data == "$extra/steamapps/compatdata/570940"
+            assert found.gamescope is .None
+            let own = [r.name.clone() for r in found.runtimes if r.path.starts_with(home)]
+            assert own == ["GE-Proton9-20", "Proton 9.0"]
+
+            let s = core.settings.Settings.fresh()
+            apply_defaults(mut s)
+            assert s.game_dir == found.game_dirs[0]
+            assert s.proton_path.ends_with("GE-Proton9-20/files/bin/proton")
+            assert s.steam_integration && s.gamescope_path == "gamescope"
+        }
+    }
+}
+
+test "without Steam, integration is off and the prefix is Bonfire's own" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let env = std.sys.EnvMap.from([("HOME", t.path()), ("PATH", "")])?
+        provide { std.sys.Env.Fixed(env) } {
+            let s = core.settings.Settings.fresh()
+            apply_defaults(mut s)
+            assert !s.steam_integration
+            assert s.compat_data == "${t.path()}/.local/share/bonfire/compatdata/570940"
+        }
+    }
+}

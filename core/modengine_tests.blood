@@ -1,0 +1,84 @@
+namespace core.modengine
+
+priv fn game(root: str) -> core.settings.Settings needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = "$root/DARK SOULS REMASTERED"
+    std.sys.Fs.make_dir_all("$dir/mods/Classic Bonfire")?
+    std.sys.Fs.make_dir_all("$dir/mods/Mod \"One\"")?
+    std.sys.Fs.make_dir_all("$dir/mods/.Half.install-123-0")?
+    core.settings.Settings { game_dir: dir }
+}
+
+test "writes the Mod Engine config with enabled flags" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = game(t.path())?
+        s.enabled_mods = ["mods/Mod \"One\""]
+        let path = write_config(s)?
+        assert path == t.join("DARK SOULS REMASTERED/modengine.toml")?
+        let doc = toml.parse(std.sys.Fs.read_text(path)?)?
+        assert toml.encode_json(doc, false) == "{\"modengine\":{\"debug\":false,\"external_dlls\":[]},\"extension\":{\"mod_loader\":{\"enabled\":true,\"loose_params\":false,\"mods\":[{\"enabled\":false,\"name\":\"Classic Bonfire\",\"path\":\"mods/Classic Bonfire\"},{\"enabled\":true,\"name\":\"Mod \\\"One\\\"\",\"path\":\"mods/Mod \\\"One\\\"\"}]},\"scylla_hide\":{\"enabled\":false}}}"
+    }
+}
+
+/// Folder names are untrusted: whatever they hold must come back unchanged and add no keys.
+test "any mod name survives TOML" (seed: u64, mut random: std.Tape) {
+    let name = ""
+    for _ in 0..random.pick(12) {
+        let pool: [u32; 12] = ['"', '\\', '\n', '\t', '\r', 1, 127, ']', '#', '\'', 0xe9, 0x1f525]
+        std.text.push_char(mut name, std.text.Char(pool[random.pick(12)]))
+    }
+    let doc = toml.parse("name = ${toml_string(name)}")?
+    assert doc.get_str("name") == .Some(name)
+}
+
+test "scans mods and DLLs" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = game(t.path())?
+        let mods = scan_mods(s.game_dir, ["mods\\Classic Bonfire/"])
+        assert mods.len() == 2
+        assert mods[0].name == "Classic Bonfire" && mods[0].enabled
+        assert !mods[1].enabled
+        std.sys.Fs.make_dir_all("${s.game_dir}/InactiveDLLs")?
+        std.sys.write_text("${s.game_dir}/InactiveDLLs/PvP.DLL", "x")?
+        let dlls = scan_dlls(s.game_dir)
+        assert dlls.active.is_empty()
+        assert dlls.inactive.len() == 1 && dlls.inactive[0].name == "PvP.DLL"
+    }
+}
+
+test "moves a DLL between active and inactive" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = game(t.path())?
+        let g = s.game_dir.clone()
+        std.sys.Fs.make_dir_all("$g/InactiveDLLs")?
+        std.sys.write_text("$g/InactiveDLLs/mod.dll", "x")?
+        set_dll_active(g, "$g/InactiveDLLs/mod.dll", true)?
+        assert core.settings.is_file("$g/dllMods/mod.dll")
+        assert !core.settings.exists("$g/InactiveDLLs/mod.dll")
+        set_dll_active(g, "$g/dllMods/mod.dll", false)?
+        assert core.settings.is_file("$g/InactiveDLLs/mod.dll")
+    }
+}
+
+test "refuses to replace a DLL or to touch one outside the managed folders" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = game(t.path())?
+        let g = s.game_dir.clone()
+        for dir in ["dllMods", "InactiveDLLs"] {
+            std.sys.Fs.make_dir_all("$g/$dir")?
+            std.sys.write_text("$g/$dir/mod.dll", dir)?
+        }
+        let refused = try set_dll_active(g, "$g/InactiveDLLs/mod.dll", true)
+        assert refused is .Err(e) && e.text.starts_with("dllMods/")
+        assert std.sys.Fs.read_text("$g/InactiveDLLs/mod.dll")? == "InactiveDLLs"
+        std.sys.write_text("$g/outside.dll", "x")?
+        assert (try set_dll_active(g, "$g/outside.dll", true)).is_err()
+    }
+}

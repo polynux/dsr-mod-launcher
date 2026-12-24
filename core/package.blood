@@ -1,0 +1,11 @@
+/// Everything Bonfire does without a window: settings, detection, launching, Mod Engine and
+/// ZIP installs. It has no native dependencies, so its tests run without the UI's libraries.
+Package {
+    name: "core"
+    caps: [.Clock, .Env, .Fs, .Process]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    test_deps: [
+        Dep { name: "toml", source: .Blood }
+        Dep { name: "zip", source: .Blood }
+    ]
+}

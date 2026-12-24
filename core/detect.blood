@@ -1,0 +1,186 @@
+/// Finding Steam, the game, Proton and Wine on this machine.
+namespace core.detect
+
+@derive(Eq, Show)
+pub struct RuntimeInstall {
+    pub name: str
+    pub path: str
+    pub kind: core.settings.RuntimeKind
+}
+
+pub struct Detections {
+    pub steam_roots: Vec<str>
+    pub game_dirs: Vec<str>
+    pub runtimes: Vec<RuntimeInstall>
+    pub compat_data: str
+    pub wine_prefix: str
+    pub gamescope: Option<str>
+}
+
+/// Where distro packages (for example Arch's proton-ge-custom) put Proton builds.
+const SYSTEM_TOOLS: [str; 2] = [
+    "/usr/share/steam/compatibilitytools.d", "/usr/local/share/steam/compatibilitytools.d",
+]
+
+const STEAM_FOLDERS: [str; 6] = [
+    ".local/share/Steam", ".steam/steam", ".steam/root", ".steam/debian-installation",
+    ".var/app/com.valvesoftware.Steam/data/Steam", "snap/steam/common/.local/share/Steam",
+]
+
+pub fn detect(s: core.settings.Settings) -> Detections needs { std.sys.Env, std.sys.Fs } {
+    let roots = steam_roots()
+    let libraries = steam_libraries(roots)
+    let prefix = s.prefix()
+    let gamescope = core.settings.which("gamescope")
+    Detections {
+        game_dirs: find_games(libraries)
+        runtimes: find_runtimes(roots, libraries)
+        compat_data: suggest_compat_data(libraries, s.app_id())
+        wine_prefix: if prefix.trim().is_empty() { core.settings.default_wine_prefix() } else { core.settings.expand_tilde(prefix) }
+        gamescope: if gamescope is .Some(path) { .Some(canonical(path)) } else { .None }
+        steam_roots: roots
+    }
+}
+
+/// Fill empty settings with the first sensible detected values.
+pub fn apply_defaults(mut s: core.settings.Settings) needs { std.sys.Env, std.sys.Fs } {
+    let found = detect(s)
+    if s.steam_root.trim().is_empty() && !found.steam_roots.is_empty() { s.steam_root = found.steam_roots[0].clone() }
+    if s.game_dir.trim().is_empty() && !found.game_dirs.is_empty() { s.game_dir = found.game_dirs[0].clone() }
+    if s.proton_path.trim().is_empty() && best_runtime(found.runtimes) is .Some(best) {
+        s.runtime = best.kind
+        s.proton_path = best.path.clone()
+    }
+    if s.compat_data.trim().is_empty() { s.compat_data = found.compat_data.clone() }
+    if s.prefix().trim().is_empty() { s.wine_prefix = .Some(found.wine_prefix.clone()) }
+    if s.steam_root.trim().is_empty() { s.steam_integration = false }
+    let gamescope = s.gamescope_path.trim()
+    if (gamescope.is_empty() || gamescope == "gamescope") && found.gamescope is .Some(path) { s.gamescope_path = path.clone() }
+}
+
+/// The first Proton, or the first Wine when there is no Proton.
+pub fn best_runtime(runtimes: Vec<RuntimeInstall>) -> Option<RuntimeInstall> {
+    for r in runtimes { if r.kind == .Proton { return .Some(r.clone()) } }
+    runtimes.get_cloned(0)
+}
+
+priv fn canonical(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.resolve(path) ?? path.clone() }
+
+priv fn push_new(mut list: Vec<str>, move path: str) { if !list.contains(path) { list.push(path) } }
+
+priv fn steam_roots() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let roots: Vec<str> = []
+    for folder in STEAM_FOLDERS {
+        let path = std.path.join(core.settings.home_dir(), folder)
+        if core.settings.is_dir(path) { push_new(mut roots, canonical(path)) }
+    }
+    roots
+}
+
+pub fn steam_libraries(roots: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let found = roots.clone()
+    for root in roots {
+        for file in ["steamapps/libraryfolders.vdf", "config/libraryfolders.vdf"] {
+            let text = std.sys.Fs.read_text(std.path.join(root, file)) catch { _ => continue }
+            for path in parse_library_paths(text) {
+                if core.settings.is_dir(path) { push_new(mut found, canonical(path)) }
+            }
+        }
+    }
+    found.sort()
+    found
+}
+
+/// The `"path"` values Steam writes into `libraryfolders.vdf`.
+pub fn parse_library_paths(text: str) -> Vec<str> {
+    let paths: Vec<str> = []
+    for raw in text.lines() {
+        let line = raw.trim()
+        if !line.starts_with("\"path\"") { continue }
+        let rest: str = line["\"path\"".len()..].clone()
+        let value = rest.trim()
+        if !value.starts_with("\"") { continue }
+        let end = value.find_from("\"", 1) catch { _ => continue }
+        let path = value[1..end].clone().replace("\\\\", "\\")
+        if !path.is_empty() { paths.push(path) }
+    }
+    paths
+}
+
+priv fn child_dirs(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let found = std.sys.Fs.list(dir) catch { _ => return [] }
+    let dirs = [std.path.join(dir, e.name) for e in found]
+    dirs.retain { d => core.settings.is_dir(d) }
+    dirs
+}
+
+priv fn find_games(libraries: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let games: Vec<str> = []
+    for library in libraries {
+        for dir in child_dirs(std.path.join(library, "steamapps/common")) {
+            if std.text.eq_ignore_ascii_case(core.settings.file_name(dir), "dark souls remastered") {
+                push_new(mut games, dir.clone())
+            }
+        }
+    }
+    games.sort()
+    games
+}
+
+/// The `proton` script of an install folder.
+pub fn proton_script(dir: str) -> Option<str> needs { std.sys.Fs } {
+    for rel in ["proton", "files/bin/proton"] {
+        let path = std.path.join(dir, rel)
+        if core.settings.is_file(path) { return .Some(path) }
+    }
+    .None
+}
+
+priv struct Found { installs: Vec<RuntimeInstall> = [], seen: Vec<str> = [] }
+
+priv fn add(mut found: Found, name: str, path: str, kind: core.settings.RuntimeKind) needs { std.sys.Fs } {
+    let real = canonical(path)
+    if found.seen.contains(real) { return }
+    found.seen.push(real)
+    found.installs.push(RuntimeInstall { name: name.clone(), path: path.clone(), kind })
+}
+
+priv fn find_runtimes(roots: Vec<str>, libraries: Vec<str>) -> Vec<RuntimeInstall> needs { std.sys.Env, std.sys.Fs } {
+    let found = Found {}
+    for root in roots {
+        for dir in child_dirs(std.path.join(root, "compatibilitytools.d")) {
+            if proton_script(dir) is .Some(script) { add(mut found, core.settings.file_name(dir), script, .Proton) }
+        }
+    }
+    for tools in SYSTEM_TOOLS {
+        for dir in child_dirs(tools) {
+            if proton_script(dir) is .Some(script) {
+                add(mut found, "${core.settings.file_name(dir)} (system)", script, .Proton)
+            }
+        }
+    }
+    for library in libraries {
+        for dir in child_dirs(std.path.join(library, "steamapps/common")) {
+            let name = core.settings.file_name(dir)
+            if !std.text.lower(name).starts_with("proton") { continue }
+            if proton_script(dir) is .Some(script) { add(mut found, name, script, .Proton) }
+        }
+    }
+    if core.settings.which("wine") is .Some(wine) { add(mut found, "System Wine", canonical(wine), .Wine) }
+    let installs = found.installs.clone()
+    installs.sort_by { a, b =>
+        let order = std.text.lower(a.name).cmp(std.text.lower(b.name))
+        if order is .Equal { a.path.cmp(b.path) } else { order }
+    }
+    installs
+}
+
+priv fn suggest_compat_data(libraries: Vec<str>, app_id: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let rel = "steamapps/compatdata/$app_id"
+    for library in libraries {
+        let dir = std.path.join(library, rel)
+        if core.settings.is_dir(dir) { return dir }
+    }
+    if libraries.is_empty() { return std.path.join(core.settings.default_data_dir(), "compatdata/$app_id") }
+    std.path.join(libraries[0], rel)
+}

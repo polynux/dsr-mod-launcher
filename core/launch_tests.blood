@@ -1,0 +1,237 @@
+namespace core.launch
+
+priv fn executable(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, 0o755)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, text)?
+}
+
+priv fn fixture(root: str) -> core.settings.Settings needs { std.sys.Fs } fails { std.sys.IoError } {
+    let game = "$root/DARK SOULS REMASTERED"
+    for dir in [game.clone(), "$root/GE-Proton", "$root/steamapps/compatdata/570940", "$root/Steam"] { std.sys.Fs.make_dir_all(dir)? }
+    executable("$game/DarkSoulsRemastered.exe", "")?
+    executable("$root/GE-Proton/proton", "#!/bin/sh\n")?
+    core.settings.Settings {
+        game_dir: game, proton_path: "$root/GE-Proton/proton"
+        compat_data: "$root/steamapps/compatdata/570940", steam_root: "$root/Steam"
+        wine_prefix: .Some("$root/default-prefix"), args: "--foo 'arg with space'"
+    }
+}
+
+priv fn planned(s: core.settings.Settings) -> Plan needs { std.sys.Env, std.sys.Fs } fails { core.settings.Problem } {
+    match plan(s) {
+        .Ok(p) => p.clone()
+        .Err(errors) => fail core.settings.Problem { text: std.text.join(errors, "\n") }
+    }
+}
+
+priv fn mentions(list: Vec<str>, words: str) -> bool { list.any({ e => e.contains(words) }) }
+
+test "builds the Proton plan with the expected environment" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        let p = planned(s)?
+        assert p.args == ["run", "${s.game_dir}/DarkSoulsRemastered.exe", "--foo", "arg with space"]
+        assert p.cwd == s.game_dir
+        assert p.var("STEAM_COMPAT_DATA_PATH") == .Some(s.compat_data)
+        assert p.var("STEAM_COMPAT_CLIENT_INSTALL_PATH") == .Some(s.steam_root)
+        assert p.var("SteamAppId") == .Some("570940") && p.var("SteamGameId") == .Some("570940")
+        assert p.var("SteamClientLaunch") == .Some("1") && p.var("SteamEnv") == .Some("1")
+        assert p.var("WINEDLLOVERRIDES") == .Some("dinput8=n,b")
+    }
+}
+
+test "builds the Wine plan with its prefix" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        executable("${t.path()}/wine", "")?
+        s.runtime = .Wine
+        s.proton_path = "${t.path()}/wine"
+        s.wine_prefix = .Some("${t.path()}/wineprefix")
+        let p = planned(s)?
+        assert p.program == s.proton_path
+        assert p.args[0] == "${s.game_dir}/DarkSoulsRemastered.exe"
+        assert p.var("WINEPREFIX") == .Some("${t.path()}/wineprefix")
+        assert p.var("STEAM_COMPAT_DATA_PATH") is .None
+    }
+}
+
+test "wraps the runtime in gamescope with its options" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = fixture(t.path())?
+        executable("${t.path()}/gamescope", "")?
+        let s = core.settings.Settings {
+            use_gamescope: true, gamescope_path: "${t.path()}/gamescope"
+            gamescope_output_width: 1920, gamescope_output_height: 1080
+            gamescope_game_width: 1280, gamescope_game_height: 720
+            gamescope_fps: 60, gamescope_screen: .Fullscreen
+            gamescope_grab_keyboard: true, gamescope_grab_mouse: true
+            gamescope_extra_args: "--adaptive-sync --scaler fit"
+            ..base
+        }
+        let p = planned(s)?
+        assert p.program == s.gamescope_path
+        assert p.args == ["-W", "1920", "-H", "1080", "-w", "1280", "-h", "720", "-r", "60", "-f", "-g",
+            "--force-grab-cursor", "--adaptive-sync", "--scaler", "fit", "--", s.proton_path.clone(), "run",
+            "${s.game_dir}/DarkSoulsRemastered.exe", "--foo", "arg with space"]
+        s.gamescope_screen = .Borderless
+        assert planned(s)?.args.contains("-b")
+    }
+}
+
+test "says what is wrong with the gamescope settings" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        executable("${t.path()}/gamescope", "")?
+        s.use_gamescope = true
+        s.gamescope_path = "${t.path()}/gamescope"
+        s.gamescope_output_height = 0
+        s.gamescope_game_width = 20000
+        s.gamescope_game_height = 1
+        s.gamescope_fps = 1001
+        s.gamescope_extra_args = "a -- b"
+        let errors = validate(s).errors
+        assert errors.len() == 4
+        assert mentions(errors, "output resolution needs both width and height")
+        assert mentions(errors, "game resolution is too large")
+        assert mentions(errors, "frame rate") && mentions(errors, "must not contain `--`")
+        s.gamescope_path = "/definitely/not/gamescope"
+        s.gamescope_extra_args = "'open"
+        let more = validate(s).errors
+        assert mentions(more, "Choose the gamescope binary") && mentions(more, "missing closing quote")
+    }
+}
+
+test "merges and replaces DLL overrides" {
+    assert merge_overrides("", true) == "dinput8=n,b"
+    assert merge_overrides("winmm=n,b; dinput8.dll=n,b", true) == "dinput8=n,b;winmm=n,b"
+    assert merge_overrides("DINPUT8=b;;", true) == "dinput8=n,b"
+    assert merge_overrides(" foo=n,b", false) == "foo=n,b"
+    assert merge_overrides("", false) == ""
+}
+
+test "takes a Proton folder and refuses missing paths" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        s.proton_path = "${t.path()}/GE-Proton"
+        assert planned(s)?.program == "${t.path()}/GE-Proton/proton"
+        s.proton_path = "/definitely/not/here/proton"
+        assert mentions(validate(s).errors, "Choose a Proton install")
+        let empty = validate(core.settings.Settings {})
+        assert !empty.game_dir_exists && mentions(empty.errors, "game folder")
+    }
+}
+
+test "launches Proton without Steam" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        s.steam_root = ""
+        s.steam_integration = false
+        s.dll_overrides = "winmm=n,b"
+        let p = planned(s)?
+        assert p.var("STEAM_COMPAT_CLIENT_INSTALL_PATH") == .Some("${t.path()}/GE-Proton")
+        for name in ["SteamAppId", "SteamGameId", "SteamEnv", "SteamClientLaunch"] { assert p.var(name) is .None }
+        assert render_command(p).contains("WINEDLLOVERRIDES='dinput8=n,b;winmm=n,b'")
+        let v = validate(s)
+        assert v.errors.is_empty() && !mentions(v.warnings, "Steam integration is on")
+
+        // Wanted but missing: a warning, and it still launches.
+        s.steam_integration = true
+        assert planned(s)?.var("SteamAppId") is .None
+        let w = validate(s)
+        assert w.errors.is_empty() && mentions(w.warnings, "Steam integration is on")
+    }
+}
+
+test "shows the whole command" {
+    let p = Plan {
+        program: "/opt/proton", args: ["run", "/games/DSR.exe"]
+        env: [("WINEDLLOVERRIDES", "dinput8=n,b;winmm=n,b")], cwd: "/games/DSR", target: "/games/DSR/DSR.exe"
+    }
+    assert render_command(p) == "cd /games/DSR && WINEDLLOVERRIDES='dinput8=n,b;winmm=n,b' /opt/proton run /games/DSR.exe"
+}
+
+test "leaves out inherited variables the plan doesn't set" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        s.steam_integration = false
+        let p = planned(s)?
+        let inherited = std.sys.EnvMap.from([("SteamEnv", "1"), ("SteamAppId", "7"), ("WINEPREFIX", "/old"), ("WINEDLLOVERRIDES", "x=b"), ("KEEP", "me")])?
+        provide { std.sys.Env.Fixed(inherited) } {
+            let env = child_env(p)
+            assert env.contains("KEEP=me") && env.contains("WINEDLLOVERRIDES=dinput8=n,b")
+            assert !env.any({ e => e.starts_with("Steam") || e.starts_with("WINEPREFIX=") || e == "WINEDLLOVERRIDES=x=b" })
+        }
+    }
+}
+
+test "starts the runtime with the planned environment and logs how it ended" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        executable(s.proton_path, "#!/bin/sh\npwd\nprintf '%s\\n' \"$$STEAM_COMPAT_DATA_PATH\" \"$$SteamEnv\" \"$$WINEDLLOVERRIDES\" \"$$@\"\necho oops >&2\nexit 3\n")?
+        let game = start(s, "${t.path()}/config")?
+        assert game.pid > 0
+        let log = game.log.clone()
+        let code: Option<u8> = .None
+        for _ in 0..500 {
+            if game.poll() is .Ended { code: c } { code = c; break }
+            std.time.sleep(std.time.millis(10))
+        }
+        game.release()
+        assert code == .Some(3)
+        log_exit(log, code)
+        let text = std.sys.Fs.read_text(log)?
+        assert text.starts_with("# Bonfire launch, unix time ")
+        assert text.contains("\n${s.game_dir}\n${s.compat_data}\n1\ndinput8=n,b\nrun\n${s.game_dir}/DarkSoulsRemastered.exe\n--foo\narg with space\noops\n")
+        assert text.ends_with("# Process exited with code 3\n")
+    }
+}
+
+test "a runtime that can't start is an error, not a running game" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s = fixture(t.path())?
+        std.sys.write_text("${t.path()}/plain", "not a program")?
+        s.proton_path = "${t.path()}/plain"
+        try {
+            let game = start(s, "${t.path()}/config")?
+            game.release()
+            assert false
+        } catch {
+            core.settings.Problem { text } => { assert text.starts_with("Could not start") }
+        }
+    }
+}
+
+test "prunes old launch logs" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for i in 0..5 {
+            std.sys.write_text("${t.path()}/launch-$i.log", "x")?
+            std.time.sleep(std.time.millis(12))
+        }
+        std.sys.write_text("${t.path()}/notes.txt", "keep")?
+        prune_logs(t.path(), 2)
+        let left = [e.name.clone() for e in std.sys.Fs.list(t.path())?]
+        left.sort()
+        assert left == ["launch-3.log", "launch-4.log", "notes.txt"]
+    }
+}
