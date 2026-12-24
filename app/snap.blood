@@ -2,6 +2,15 @@
 /// the app: `snap SCENE WIDTHxHEIGHT --headless-render out.png --frames 30`.
 namespace bonfire.snap
 
+/// The window under an invisible layer, so the pointer `ui` moves by itself lights nothing up.
+priv fn shielded(b: bonfire.Bonfire, mut v: ui.View<bonfire.Msg>) {
+    v.stack("shot", ui.Box { h: .Fill }) { mut v =>
+        bonfire.draw(b, mut v)
+        let shield = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.clear()) })
+        v.stack("shield", ui.Box { h: .Fill, style: shield }) { mut _v => {} }
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost } {
         let args = std.os.args()
@@ -23,7 +32,7 @@ pub fn main() -> u8 {
         r.set_fonts(bonfire.font_files(assets))
         // `ui` clicks and types by itself when it renders like this, so messages go nowhere.
         let loaded = false
-        while r.next(mut b, { _b, mut sh => sh.window(ui.app.MAIN, "Bonfire", w, h) }, { _id, b, mut v => bonfire.draw(b, mut v) }, { mut _b, move _msg, mut _cmds => {} }) {
+        while r.next(mut b, { _b, mut sh => sh.window(ui.app.MAIN, "Bonfire", w, h) }, { _id, b, mut v => shielded(b, mut v) }, { mut _b, move _msg, mut _cmds => {} }) {
             if loaded { continue }
             if !r.is_open(ui.app.MAIN) { return 2 }
             loaded = true

@@ -15,8 +15,8 @@ case ${1:-check} in
     # ./dev picture SCENE WIDTHxHEIGHT OUT.png: a made-up state from app/scenes.blood, without a window.
     picture)
         mkdir -p target && blood build bonfire.snap.main --dev -o target/snap
-        # Two frames: after that, `ui` starts to click and type by itself.
-        env -u DISPLAY -u WAYLAND_DISPLAY target/snap "$2" "$3" --headless-render "$4" --frames 2
+        # One frame: after that, `ui` starts to click and type by itself.
+        env -u DISPLAY -u WAYLAND_DISPLAY target/snap "$2" "$3" --headless-render "$4" --frames 1
         ;;
     package) exec ./package.sh ;;
     *) echo "usage: ./dev [check | run | build | picture SCENE WIDTHxHEIGHT OUT.png | package]" >&2; exit 1 ;;
