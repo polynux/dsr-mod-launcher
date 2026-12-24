@@ -101,17 +101,27 @@ priv fn open_path(b: Bonfire, path: str) -> Option<str> needs { std.sys.Env, std
     }
 }
 
-/// Scroll the list and the pane around the control that just got the keyboard, until it shows.
-pub fn reveal(mut scene: ui.Scene<Msg>, mut b: Bonfire) {
-    let .Some(id) = b.reveal else { return }
-    if scene.rect_of(id) is .None { return }
-    b.reveal = .None
+/// Bring the control that is to get the keyboard into view, then hand it over. Called once per
+/// turn, because scrolling takes a few frames. True while there is more to do.
+pub fn reveal<A>(mut scene: ui.Scene<Msg>, mut b: Bonfire, mut app: A, draw: (A, mut ui.View<Msg>) -> ()) -> bool {
+    let .Some(goal) = b.reveal else { return false }
+    // A control that never shows up must not keep the window busy.
+    if goal.turns > 120 { b.reveal = .None; return false }
+    b.reveal = .Some(Reveal { turns: goal.turns + 1, ..goal })
+    if scene.rect_of(goal.id) is .None { return true }
     let pane = if scene.vp().w < STACKS_BELOW { ui.key("page").child("body") } else { setup_id() }
-    if b.menu { scroll_to(mut scene, mut b, options_id(), id, 0.0) }
-    scroll_to(mut scene, mut b, pane, if b.menu { options_id() } else { id }, 24.0)
+    if !goal.scrolled {
+        b.reveal = .Some(Reveal { scrolled: true, ..goal })
+        if b.menu { scroll_to(mut scene, mut app, draw, options_id(), goal.id, 0.0) }
+        scroll_to(mut scene, mut app, draw, pane, if b.menu { options_id() } else { goal.id }, 24.0)
+    }
+    scene.input_with(mut app, .Focus { id: goal.id }, draw) { mut _a, move _msg, move cmds => move cmds }
+    if scene.focused() != goal.id { return true }
+    b.reveal = .None
+    false
 }
 
-priv fn scroll_to(mut scene: ui.Scene<Msg>, mut b: Bonfire, pane: ui.Id, id: ui.Id, margin: f32) {
+priv fn scroll_to<A>(mut scene: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> (), pane: ui.Id, id: ui.Id, margin: f32) {
     if id == pane { return }
     let .Some(area) = scene.rect_of(pane) else { return }
     let .Some(at) = scene.rect_of(id) else { return }
@@ -120,7 +130,7 @@ priv fn scroll_to(mut scene: ui.Scene<Msg>, mut b: Bonfire, pane: ui.Id, id: ui.
     let dy = if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { return }
     // `ui` has no call for this, so it gets the wheel turn that would do it, at the pane's edge
     // where no other list is in the way. A wheel turn sends no message.
-    scene.input_with(mut b, .Wheel { x: area.x + 2.0, y: area.y + area.h / 2.0, dy, precise: true }, draw) { mut _b, move _msg, move cmds => move cmds }
+    scene.input_with(mut app, .Wheel { x: area.x + 2.0, y: area.y + area.h / 2.0, dy, precise: true }, draw) { mut _a, move _msg, move cmds => move cmds }
 }
 
 /// A hand over everything that can be clicked, a text cursor over fields.
@@ -229,7 +239,11 @@ priv fn window_loop(jobs: std.sync.Channel<Work>, dialogs: std.sync.Channel<Dial
         }
         if r.find_slot(ui.app.MAIN) is .Some(ix) {
             if r.take_slot(ix) is .Some(slot) {
-                reveal(mut slot.session.scene, mut b)
+                // The view reads `b`, so its goal is taken out while the window handles it.
+                if b.reveal is .Some(_) {
+                    let shown = b.clone()
+                    if reveal(mut slot.session.scene, mut b, mut shown, draw) { changed = true }
+                }
                 let _ = slot.sh.set_cursor(cursor(slot.session.scene))
                 r.restore_slot(ix, move slot)
             }

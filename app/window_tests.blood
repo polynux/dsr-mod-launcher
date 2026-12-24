@@ -1,0 +1,636 @@
+/// The real view and handlers, driven without a window against a throwaway game folder.
+namespace bonfire
+
+/// A window with no screen. `ui` can't run handlers that touch files, so they run here, after it.
+struct Rig { b: Bonfire, inbox: Vec<Msg> = [], quit: bool = false }
+
+priv fn rig_draw(r: Rig, mut v: ui.View<Msg>) { draw(r.b, mut v) }
+
+priv fn rig_on(mut r: Rig, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    r.inbox.push(msg)
+    move cmds
+}
+
+priv fn open_window(r: Rig, w: f32, h: f32) -> ui.Scene<Msg> {
+    let scene = ui.Scene.open<Msg>(2048, w, h)
+    settle(mut scene, r)
+    scene
+}
+
+priv fn settle(mut scene: ui.Scene<Msg>, r: Rig) {
+    let shell = ui.FakeShell {}
+    scene.invalidate()
+    for _ in 0..3 { let _ = scene.step_with(r, mut shell, ui.OutlineText {}, rig_draw) }
+}
+
+/// Send one input, run what it asked for, and show the result.
+priv fn send(mut scene: ui.Scene<Msg>, mut r: Rig, move input: ui.Input) needs { std.sys.Env, std.sys.Fs } {
+    scene.input_with(mut r, input, rig_draw, rig_on)
+    let inbox = std.mem.take(mut r.inbox)
+    for msg in move inbox {
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut r.b, move msg, mut cmds)
+        settle(mut scene, r)
+        while cmds.pop() is .Some(effect) { if effect is .Quit { r.quit = true } }
+        // What the main loop does every turn, a frame apart.
+        let shown = Rig { b: r.b.clone() }
+        while reveal(mut scene, mut r.b, mut shown, rig_draw) { next_frame(mut scene, mut r) }
+    }
+    settle(mut scene, r)
+}
+
+priv fn next_frame(mut scene: ui.Scene<Msg>, mut r: Rig) {
+    scene.input_with(mut r, .Tick { now_ns: scene.now_ns + 16_666_667 }, rig_draw, rig_on)
+    settle(mut scene, r)
+}
+
+priv fn click(mut scene: ui.Scene<Msg>, mut r: Rig, id: ui.Id) needs { std.sys.Env, std.sys.Fs } {
+    assert scene.rect_of(id) is .Some(_)
+    send(mut scene, mut r, .Activate { id })
+}
+
+priv fn type_text(mut scene: ui.Scene<Msg>, mut r: Rig, text: str) needs { std.sys.Env, std.sys.Fs } {
+    send(mut scene, mut r, .Commit { text: text.clone() })
+}
+
+priv fn press(mut scene: ui.Scene<Msg>, mut r: Rig, key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { std.sys.Env, std.sys.Fs } {
+    send(mut scene, mut r, .Key { key, mods })
+}
+
+// Where things are
+
+priv fn mods_id() -> ui.Id { ui.key("page").child("body").child("left").child("mods").child("pane") }
+priv fn mod_id(path: str) -> ui.Id { mods_id().child("folders").child(path) }
+priv fn dll_id(rel: str) -> ui.Id { mods_id().child("dlls").child(rel) }
+priv fn launch_id() -> ui.Id { ui.key("page").child("top").child("launch") }
+priv fn row_id(row: Row) -> ui.Id { setup_id().child("rows").child(row.name()).child("head") }
+priv fn switch_id(row: Row, key: str) -> ui.Id { fields_id(row).child("$key-switch").child(key) }
+priv fn segment_id(row: Row, key: str, i: u64) -> ui.Id { fields_id(row).child(key).child("choices").child("$i") }
+priv fn fix_id(line: u64, key: str) -> ui.Id {
+    ui.key("page").child("top").child("left").child("status").child("words").child("actions").child("line-$line").child("fix-$key")
+}
+
+/// A game folder with two mods and one DLL, a Proton that works, and settings that use them.
+priv fn installed(root: str) -> Rig needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError, core.settings.Problem } {
+    for dir in ["game/mods/Ash", "game/mods/Bonfire", "game/dllMods", "game/InactiveDLLs", "GE-Proton9-20"] { std.sys.Fs.make_dir_all("$root/$dir")? }
+    for file in ["game/DarkSoulsRemastered.exe", "game/dinput8.dll", "game/dllMods/Fix.dll", "GE-Proton9-20/proton"] { std.sys.write_text("$root/$file", "")? }
+    core.settings.save(core.settings.Settings {
+        game_dir: "$root/game", proton_path: "$root/GE-Proton9-20/proton", compat_data: "$root/prefix"
+        steam_integration: false, wine_prefix: .Some("$root/wine")
+    }, "$root/config")?
+    Rig { b: Bonfire.load("$root/config") }
+}
+
+priv fn scene_rig(root: str, name: str) -> Rig needs { std.sys.Env, std.sys.Fs } {
+    let r = Rig { b: Bonfire.load("$root/config") }
+    show_scene(mut r.b, name)
+    r
+}
+
+priv fn saved(root: str) -> core.settings.Settings needs { std.sys.Env, std.sys.Fs } {
+    if core.settings.load("$root/config") is .Found { settings } { settings.clone() } else { core.settings.Settings { game_dir: "NOT SAVED" } }
+}
+
+priv fn all_rows() -> Vec<Row> { [r for r in ROWS] }
+
+test "turning a mod on saves it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let w = open_window(r, 1180.0, 860.0)
+        click(mut w, mut r, mod_id("mods/Ash"))
+        assert saved(t.path()).enabled_mods == ["mods/Ash"]
+        assert r.b.mods[0].enabled
+        click(mut w, mut r, mod_id("mods/Ash"))
+        assert saved(t.path()).enabled_mods == []
+        // The keyboard does the same.
+        send(mut w, mut r, .Focus { id: mod_id("mods/Bonfire") })
+        press(mut w, mut r, .Space)
+        assert saved(t.path()).enabled_mods == ["mods/Bonfire"]
+    }
+}
+
+test "turning a DLL off moves the file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let w = open_window(r, 1180.0, 860.0)
+        click(mut w, mut r, dll_id("dllMods/Fix.dll"))
+        assert core.settings.is_file("${t.path()}/game/InactiveDLLs/Fix.dll")
+        assert !core.settings.exists("${t.path()}/game/dllMods/Fix.dll")
+        assert r.b.dlls.active.is_empty()
+    }
+}
+
+test "launching writes the mod list and can only happen once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let w = open_window(r, 1180.0, 860.0)
+        click(mut w, mut r, mod_id("mods/Ash"))
+        click(mut w, mut r, launch_id())
+        assert r.b.work == [Work.Launch]
+        assert std.sys.Fs.read_text("${t.path()}/game/modengine.toml")?.contains("mods/Ash")
+
+        r.b.work.clear()
+        r.b.started(.Ok(Running { pid: 7, log: "/log" }))
+        settle(mut w, r)
+        send(mut w, mut r, .Activate { id: launch_id() })
+        press(mut w, mut r, .Enter, ui.Mods { cmd: true })
+        assert r.b.work.is_empty() && !r.b.can_launch()
+
+        r.b.exited(.Some(3))
+        settle(mut w, r)
+        assert r.b.can_launch() && r.b.last_exit is .Some(e) && e.code == .Some(3)
+        press(mut w, mut r, .Enter, ui.Mods { cmd: true })
+        assert r.b.work == [Work.Launch]
+    }
+}
+
+test "nothing launches during an install" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        r.b.busy = true
+        let w = open_window(r, 1180.0, 860.0)
+        send(mut w, mut r, .Activate { id: launch_id() })
+        press(mut w, mut r, .Enter, ui.Mods { cmd: true })
+        assert r.b.work.is_empty()
+    }
+}
+
+test "a missing game folder blocks launching until it is fixed" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        r.b.picked(.Field(.GameDir), "/nowhere")
+        let w = open_window(r, 1180.0, 860.0)
+        assert !r.b.can_launch()
+        // The header button opens the row and puts the cursor in the field.
+        click(mut w, mut r, fix_id(0, "game-dir"))
+        assert r.b.is_open(.Game) && w.focused() == control_id(.Field(.GameDir))
+        press(mut w, mut r, .Char { ch: 'a' }, ui.Mods { cmd: true })
+        type_text(mut w, mut r, "${t.path()}/game")
+        assert r.b.settings.game_dir == "${t.path()}/game" && r.b.can_launch()
+        // Saved while the field still has focus, so a crash can't lose it.
+        assert saved(t.path()).game_dir == "${t.path()}/game"
+    }
+}
+
+test "an executable inside the game folder stays relative" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        r.b.finish(.Picked { what: .Field(.GameExe), result: .Ok(.Some("${t.path()}/game/sub/Other.exe")) })
+        assert saved(t.path()).game_exe == "sub/Other.exe"
+        r.b.finish(.Picked { what: .Field(.GameExe), result: .Ok(.None) })
+        assert r.b.settings.game_exe == "sub/Other.exe"
+        r.b.finish(.Picked { what: .Mod, result: .Err(core.settings.Problem { text: "no portal" }) })
+        assert r.b.message(.Mods) is .Some(m) && m.failed && m.text.contains("no portal")
+    }
+}
+
+/// Each backend message leads to a control that exists once its row is open.
+test "every problem leads to the control that fixes it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let cases = [
+            ("Choose the Dark Souls: Remastered game folder.", "game-dir"), ("Game folder not found: /games/proton install", "game-dir"),
+            ("Choose the executable to launch.", "game-exe"), ("Launch target not found: /games/wine binary", "game-exe"),
+            ("Could not parse arguments: missing quote", "args"), ("Choose a Proton install (the `proton` script).", "runtime-path"),
+            ("Choose a Proton compat-data folder (usually x).", "compat-data"), ("The Mod Engine config folder does not exist: /x", "engine-config"),
+            ("Choose the gamescope binary (install it).", "gamescope-path"), ("Gamescope output resolution needs both.", "output-width"),
+            ("Gamescope game resolution is too large.", "game-width"), ("Gamescope frame rate must be 1 to 1000.", "frame-cap"),
+            ("Extra gamescope arguments must not contain `--`", "gamescope-args"), ("Could not parse extra gamescope arguments: x", "gamescope-args"),
+            ("dinput8.dll was not found in the game folder.", "install-engine"), ("Choose a Wine binary.", "runtime-path"),
+            ("The Proton prefix does not exist yet.", "compat-data"), ("Arguments are passed directly. Remove `%command%`.", "args"),
+            ("Steam integration is on, but no Steam root was found.", "steam-root"),
+        ]
+        for c in cases {
+            let r = scene_rig(t.path(), "ready")
+            r.b.validation.errors = [c.0.clone()]
+            let w = open_window(r, 1180.0, 860.0)
+            let issue = r.b.issues()[0].clone()
+            let .Some(fix) = issue.fix else { fail core.settings.Problem { text: c.0.clone() } }
+            assert fix.0.key() == c.1
+            click(mut w, mut r, fix_id(0, c.1))
+            assert w.focused() == control_id(fix.0)
+        }
+        let loader = core.settings.Settings { launch_target: .Bootstrap }
+        assert Issue.new("Launch target not found: /x", true, loader).is_for(.Field(.LoaderExe))
+        assert Issue.new("Something else entirely.", true, loader).fix is .None
+    }
+}
+
+/// Typing in each field reaches the setting it stands for, and the disk.
+test "every text field can be typed in and is saved" {
+    provide { std.sys.Host } {
+        let reached: Vec<Field> = []
+        for kind in [core.settings.RuntimeKind.Proton, core.settings.RuntimeKind.Wine] {
+            let t = std.r#test.TempDir.with_prefix("bonfire")?
+            defer std.r#test.TempDir.close_quiet(move t)
+            let r = installed(t.path())?
+            r.b.settings.runtime = kind
+            r.b.settings.steam_integration = true
+            r.b.settings.use_gamescope = true
+            r.b.settings.launch_target = .Bootstrap
+            r.b.open = all_rows()
+            let w = open_window(r, 1180.0, 8000.0)
+            for info in FIELDS {
+                let id = control_id(.Field(info.field))
+                if w.rect_of(id) is .None { continue }
+                send(mut w, mut r, .Focus { id })
+                press(mut w, mut r, .Char { ch: 'a' }, ui.Mods { cmd: true })
+                let value = if info.number { "12" } else { "x y" }
+                type_text(mut w, mut r, value)
+                assert info.field.read(r.b.settings) == value
+                assert info.field.read(saved(t.path())) == value
+                reached.push(info.field)
+            }
+        }
+        for info in FIELDS { assert reached.contains(info.field) }
+    }
+}
+
+test "number fields drop everything but digits" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        r.b.settings.use_gamescope = true
+        r.b.settings.gamescope_fps = 60
+        r.b.sync_edits()
+        r.b.open = [.Display]
+        let w = open_window(r, 1180.0, 2000.0)
+        send(mut w, mut r, .Focus { id: control_id(.Field(.FrameCap)) })
+        // A refused letter leaves the cursor where it was.
+        press(mut w, mut r, .Home)
+        type_text(mut w, mut r, "a")
+        type_text(mut w, mut r, "1")
+        assert r.b.edits[Field.FrameCap.index()].value == "160"
+        assert saved(t.path()).gamescope_fps == 160
+        type_text(mut w, mut r, "99999")
+        assert saved(t.path()).gamescope_fps == 160
+    }
+}
+
+test "Enter presses the focused button" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let w = open_window(r, 1180.0, 860.0)
+        for id in [row_id(.Game), launch_id()] {
+            send(mut w, mut r, .Focus { id })
+            press(mut w, mut r, .Enter)
+        }
+        assert r.b.is_open(.Game) && r.b.work == [Work.Launch]
+    }
+}
+
+test "damaged settings files are kept" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let _ = installed(t.path())?
+        let file = "${t.path()}/config/settings.json"
+        for n in 1..=2u64 {
+            let damaged = "{\"gameDir\": \"/number-$n"
+            std.sys.write_text(file, damaged)?
+            let b = Bonfire.load("${t.path()}/config")
+            assert b.error is .Some(e) && e.contains("settings.json.damaged-$n")
+            assert b.may_close()
+            b.settings.use_gamescope = true
+            b.changed()
+            assert std.sys.Fs.read_text("$file.damaged-$n")? == damaged
+        }
+        assert std.sys.Fs.read_text("$file.damaged-1")?.contains("number-1")
+    }
+}
+
+/// Closing without changes writes nothing. A failed save keeps the window open once to show why,
+/// then lets go.
+test "closing warns once when saving fails" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let config = "${t.path()}/config"
+        std.sys.Fs.remove_tree(config)?
+        assert r.b.may_close() && !core.settings.exists(config)
+
+        std.sys.write_text(config, "a file where the folder should be")?
+        r.b.settings.use_gamescope = true
+        r.b.changed()
+        assert r.b.error is .Some(_)
+        assert !r.b.may_close()
+        assert r.b.may_close()
+        // Room again: the next close saves instead of giving up.
+        assert !r.b.may_close()
+        std.sys.Fs.remove(config)?
+        assert r.b.may_close() && saved(t.path()).use_gamescope
+    }
+}
+
+/// With nowhere to save, Refresh and Write now report the failure, not success.
+test "Refresh and Write now need the settings saved" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let config = "${t.path()}/config"
+        std.sys.Fs.make_dir_all("${t.path()}/game/mods/Late")?
+        std.sys.Fs.remove_tree(config)?
+        std.sys.write_text(config, "")?
+        let cmds = ui.Cmds.new<Msg>()
+        update(mut r.b, .Refresh, mut cmds)
+        update(mut r.b, .WriteConfig, mut cmds)
+        assert r.b.mods.len() == 2 && r.b.error is .Some(_)
+        assert r.b.message(.Mods) is .None && r.b.message(.EngineConfig) is .None
+        assert !core.settings.exists("${t.path()}/game/modengine.toml")
+        std.sys.Fs.remove(config)?
+        update(mut r.b, .Refresh, mut cmds)
+        assert r.b.mods.len() == 3
+    }
+}
+
+/// Every switch and choice in Setup changes the setting it names.
+test "switches and choices are saved" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        r.b.settings.use_gamescope = true
+        r.b.open = all_rows()
+        let w = open_window(r, 1180.0, 8000.0)
+        click(mut w, mut r, switch_id(.Runtime, "steam-integration"))
+        assert saved(t.path()).steam_integration
+        let grabs = fields_id(.Display).child("grabs")
+        click(mut w, mut r, grabs.child("grab-mouse-switch").child("grab-mouse"))
+        assert saved(t.path()).gamescope_grab_mouse
+        click(mut w, mut r, grabs.child("grab-keyboard-switch").child("grab-keyboard"))
+        assert saved(t.path()).gamescope_grab_keyboard
+        click(mut w, mut r, segment_id(.Display, "gamescope-window", 2))
+        assert saved(t.path()).gamescope_screen == .Fullscreen
+        click(mut w, mut r, segment_id(.Command, "launch-target", 1))
+        assert saved(t.path()).launch_target == .Bootstrap
+        click(mut w, mut r, segment_id(.Runtime, "runtime-kind", 1))
+        assert saved(t.path()).runtime == .Wine
+        click(mut w, mut r, switch_id(.Display, "use-gamescope"))
+        assert !saved(t.path()).use_gamescope
+        click(mut w, mut r, switch_id(.ModEngine, "use-mod-engine"))
+        assert !saved(t.path()).use_mod_engine
+        click(mut w, mut r, mods_id().child("about").child("engine-off").child("turn-on-engine"))
+        assert saved(t.path()).use_mod_engine
+    }
+}
+
+test "copying, browsing and opening ask for the right work" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        r.b.open = all_rows()
+        let w = open_window(r, 1180.0, 8000.0)
+        click(mut w, mut r, fields_id(.Command).child("steam-options").child("top").child("copy"))
+        assert r.b.work == [Work.Copy { text: "WINEDLLOVERRIDES=\"dinput8=n,b\" %command%", name: "Steam launch options" }]
+        r.b.work.clear()
+        click(mut w, mut r, fields_id(.Game).child("game-exe").child("top").child("browse"))
+        assert r.b.work == [Work.Pick { what: .Field(.GameExe), kind: .Exe, start: "${t.path()}/game" }]
+        // One dialog at a time.
+        click(mut w, mut r, mods_id().child("head").child("title").child("install-mod"))
+        assert r.b.work.len() == 1
+        r.b.work.clear()
+        click(mut w, mut r, mods_id().child("head").child("title").child("open-mods"))
+        assert r.b.work == [Work.Open("${t.path()}/game/mods")]
+    }
+}
+
+/// Closed rows use the names people know, and the defaults that launching uses.
+test "closed rows name what will be used" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        assert summary(.Runtime, r.b).0 == "GE-Proton9-20"
+        r.b.runtimes = [core.detect.RuntimeInstall { name: "My favourite Proton", path: r.b.settings.proton_path.clone(), kind: .Proton }]
+        r.b.settings.game_exe = ""
+        assert summary(.Runtime, r.b).0 == "My favourite Proton"
+        assert summary(.Command, r.b).0 == "DarkSoulsRemastered.exe"
+        assert summary(.Display, r.b).0 == "The game's own window"
+    }
+}
+
+priv fn zip_with(path: str, names: [str]) needs { std.sys.Fs } fails { std.sys.IoError, zip.Error } {
+    let a = zip.Archive.new()
+    for name in names { a.put(name, "data", .Deflated)? }
+    std.sys.Fs.write(path, zip.Archive.to_bytes(a))?
+}
+
+/// Do the work the state asked for, as the worker thread would.
+priv fn work(mut r: Rig) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    let jobs = std.mem.take(mut r.b.work)
+    for job in move jobs { if perform(job) is .Some(done) { r.b.finish(move done) } }
+}
+
+test "installing a mod ZIP turns the mod on" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let z = "${t.path()}/Swords.zip"
+        zip_with(z, ["Swords/parts/a.bnd"])?
+        r.b.picked(.Mod, z)
+        assert r.b.busy
+        work(mut r)
+        assert r.b.message(.Mods) is .Some(m) && !m.failed && m.text.starts_with("Installed Swords into mods/Swords/ (1 file, 4 B)")
+        assert saved(t.path()).enabled_mods == ["mods/Swords"]
+        assert std.sys.Fs.read_text("${t.path()}/game/modengine.toml")?.contains("mods/Swords")
+        // A second install of the same mod is refused and says so.
+        r.b.picked(.Mod, z)
+        work(mut r)
+        assert r.b.message(.Mods) is .Some(m) && m.failed && m.text.starts_with("Couldn't install Swords.zip")
+        assert !r.b.busy
+    }
+}
+
+/// Changing the game folder during an install must not turn the mod on in the new folder.
+test "an install that ends in another game folder changes nothing there" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        std.sys.Fs.make_dir_all("${t.path()}/other/mods")?
+        for (name, file, what) in [("Swords", "Swords/a.bnd", PickFor.Mod), ("ME2", "dinput8.dll", PickFor.Engine)] {
+            zip_with("${t.path()}/$name.zip", [file.clone()])?
+            r.b.overwrite_engine = true
+            r.b.picked(what, "${t.path()}/$name.zip")
+            r.b.set_field(.GameDir, "${t.path()}/other")
+            r.b.changed()
+            work(mut r)
+            let spot: Spot = if what == .Mod { .Mods } else { .Engine }
+            assert r.b.message(spot) is .Some(m) && m.text.contains("not turned on")
+            r.b.set_field(.GameDir, "${t.path()}/game")
+            r.b.changed()
+        }
+        assert saved(t.path()).enabled_mods == []
+        assert !core.settings.exists("${t.path()}/other/modengine.toml")
+    }
+}
+
+test "installing Mod Engine turns it on and keeps the mods" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        std.sys.Fs.remove("${t.path()}/game/dinput8.dll")?
+        r.b.settings.use_mod_engine = false
+        r.b.changed()
+        let z = "${t.path()}/ME2.zip"
+        zip_with(z, ["dinput8.dll", "modengine.toml"])?
+        r.b.picked(.Engine, z)
+        work(mut r)
+        assert r.b.message(.Engine) is .Some(m) && !m.failed
+        assert saved(t.path()).use_mod_engine && r.b.validation.dinput8_present && r.b.mods.len() == 2
+        // Existing engine files are only replaced when asked to.
+        r.b.picked(.Engine, z)
+        work(mut r)
+        assert r.b.message(.Engine) is .Some(m) && m.failed
+        r.b.overwrite_engine = true
+        r.b.picked(.Engine, z)
+        work(mut r)
+        assert r.b.message(.Engine) is .Some(m) && !m.failed
+    }
+}
+
+priv fn found(game: str) -> core.detect.Detections {
+    core.detect.Detections {
+        steam_roots: ["/steam"], game_dirs: [game.clone()], compat_data: "/steam/compat", wine_prefix: "/prefix"
+        gamescope: .Some("/usr/bin/gamescope")
+        runtimes: [
+            core.detect.RuntimeInstall { name: "wine", path: "/wine", kind: .Wine },
+            core.detect.RuntimeInstall { name: "GE", path: "/GE", kind: .Proton },
+        ]
+    }
+}
+
+test "detecting fills in what is missing and leaves working choices alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        let before = r.b.settings.clone()
+        r.b.detected(found("/elsewhere"))
+        assert r.b.settings.game_dir == before.game_dir && r.b.settings.proton_path == before.proton_path
+        assert r.b.settings.compat_data == before.compat_data && r.b.runtimes.len() == 2
+
+        r.b.settings = core.settings.Settings { wine_prefix: .Some("") }
+        r.b.refresh()
+        r.b.detected(found("${t.path()}/game"))
+        let s = saved(t.path())
+        assert s.game_dir.ends_with("/game") && s.proton_path == "/GE" && s.compat_data == "/steam/compat"
+        assert s.steam_root == "/steam" && s.gamescope_path == "/usr/bin/gamescope" && s.prefix() == "/prefix"
+        assert r.b.edits[Field.RuntimePath.index()].value == "/GE"
+        assert r.b.message(.Setup) is .Some(m) && m.text.contains("Filled in: game folder, runtime")
+    }
+}
+
+test "the list of installs works with the mouse and the keyboard" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = installed(t.path())?
+        r.b.runtimes = [core.detect.RuntimeInstall { name: "Proton $i", path: "/p$i", kind: .Proton } for i in 0..50u64]
+        r.b.runtimes.push(core.detect.RuntimeInstall { name: "wine", path: "/wine", kind: .Wine })
+        r.b.open = [.Runtime]
+        let w = open_window(r, 1180.0, 860.0)
+        click(mut w, mut r, select_id())
+        assert r.b.menu && w.focused() == option_id(0)
+        assert w.rect_of(option_id(49)) is .Some(_) && w.rect_of(option_id(50)) is .None
+        assert w.rect_of(options_id()) is .Some(list) && list.h < 260.0
+
+        press(mut w, mut r, .End)
+        assert w.focused() == option_id(49)
+        for _ in 0..60 { next_frame(mut w, mut r) }
+        let .Some(list) = w.rect_of(options_id()) else { fail core.settings.Problem { text: "no list" } }
+        let .Some(last) = w.rect_of(option_id(49)) else { fail core.settings.Problem { text: "no option" } }
+        assert last.y >= list.y - 1.0 && last.y + last.h <= list.y + list.h + 1.0
+
+        press(mut w, mut r, .Enter)
+        assert saved(t.path()).proton_path == "/p49" && !r.b.menu && w.focused() == select_id()
+        // It opens again on the install in use, and Escape leaves it alone.
+        click(mut w, mut r, select_id())
+        assert w.focused() == option_id(49)
+        press(mut w, mut r, .Up)
+        assert w.focused() == option_id(48)
+        press(mut w, mut r, .Escape)
+        assert !r.b.menu && w.focused() == select_id() && r.b.settings.proton_path == "/p49"
+    }
+}
+
+/// Every scene at every size keeps its text and controls inside the window's width.
+test "nothing overflows sideways" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        for name in SCENES {
+            let r = scene_rig(t.path(), name)
+            for width in [360.0f32, 400.0, 700.0, 859.0, 860.0, 900.0, 1180.0, 1920.0] {
+                let w = open_window(r, width, 8000.0)
+                let over: Vec<str> = []
+                for i in 0..w.slab.shown.presented.len() {
+                    let at = w.slab.shown.presented[i]
+                    if at.x < -0.5 || at.x + at.w > width + 0.5 { over.push("$name at $width: node $i spans ${at.x}..${at.x + at.w}") }
+                }
+                assert over == []
+            }
+        }
+    }
+}
+
+/// Stacked, Launch stays in reach however far the page is scrolled.
+test "Launch stays pinned in a narrow window" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = scene_rig(t.path(), "many")
+        let w = open_window(r, 500.0, 700.0)
+        send(mut w, mut r, .Wheel { x: 250.0, y: 400.0, dy: 1500.0 })
+        for _ in 0..60 { next_frame(mut w, mut r) }
+        assert w.scroll_of(ui.key("page").child("body")) > 1000.0
+        assert w.rect_of(ui.key("page").child("launch")) is .Some(at) && at.y == 0.0
+    }
+}
+
+/// Whatever a click acts on shows the hand, and fields show the text cursor.
+test "the pointer shows what can be clicked" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = scene_rig(t.path(), "blocked-open")
+        let w = open_window(r, 1180.0, 8000.0)
+        for (id, want) in [
+            (mod_id("mods/Classic Bonfire"), ui.PointerCursor.Pointer), (row_id(.Game), ui.PointerCursor.Pointer),
+            (select_id(), ui.PointerCursor.Pointer), (control_id(.Field(.GameDir)), ui.PointerCursor.Text),
+            (control_id(.Field(.OutputWidth)), ui.PointerCursor.Text), (launch_id(), ui.PointerCursor.Default),
+        ] {
+            let .Some(at) = w.rect_of(id) else { fail core.settings.Problem { text: "missing" } }
+            w.input_with(mut r, .Move { x: at.x + at.w / 2.0, y: at.y + at.h / 2.0 }, rig_draw, rig_on)
+            settle(mut w, r)
+            assert cursor(w) == want
+        }
+    }
+}
+
+test "lines of buttons wrap" {
+    assert flow([100.0, 100.0, 100.0], 10.0, 215.0) == [[0, 1], [2]]
+    assert flow([300.0, 10.0], 10.0, 200.0) == [[0], [1]]
+    assert flow([], 10.0, 200.0).is_empty()
+}

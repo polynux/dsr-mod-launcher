@@ -77,6 +77,10 @@ pub enum Done {
     Picked { what: PickFor, result: Result<Option<str>, core.settings.Problem> }
 }
 
+/// `ui` only gives the keyboard to a control that is in view, so it is scrolled to first.
+@derive(Copy, Eq)
+pub struct Reveal { pub id: ui.Id, pub scrolled: bool = false, pub turns: u64 = 0 }
+
 pub struct Bonfire {
     pub settings: core.settings.Settings
     /// What settings.json holds.
@@ -107,8 +111,8 @@ pub struct Bonfire {
     pub error: Option<str> = .None
     pub messages: Vec<Message> = []
     pub work: Vec<Work> = []
-    /// A control that got the keyboard and may have to be scrolled to.
-    pub reveal: Option<ui.Id> = .None
+    /// A control that is about to get the keyboard.
+    pub reveal: Option<Reveal> = .None
     /// The flame of the header, burning and not.
     pub lit: ui.ImageId = ui.ImageId.none()
     pub unlit: ui.ImageId = ui.ImageId.none()
@@ -266,7 +270,7 @@ pub fn update(mut b: Bonfire, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Launch => b.launch()
         .GoTo(fix) => {
             if !b.is_open(fix.row()) { b.toggle_row(fix.row()) }
-            b.focus(control_id(fix), mut cmds)
+            b.focus(control_id(fix))
         }
         .OpenLog => {
             if b.running is .Some(game) { b.work.push(.Open(game.log.clone())) }
@@ -311,14 +315,14 @@ pub fn update(mut b: Bonfire, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Browse(what) => b.browse(what)
         .ToggleMenu => {
             b.menu = !b.menu && !b.installs().is_empty()
-            if b.menu { b.focus(option_id(b.current_install()), mut cmds) } else { cmds.focus(select_id()) }
+            b.focus(if b.menu { option_id(b.current_install()) } else { select_id() })
         }
-        .MenuTo(index) => b.focus(option_id(index), mut cmds)
+        .MenuTo(index) => b.focus(option_id(index))
         .ChooseRuntime(path) => {
             b.menu = false
             b.set_field(.RuntimePath, path)
             b.changed()
-            cmds.focus(select_id())
+            b.focus(select_id())
         }
         .WriteConfig => if b.save() {
             try { b.say(.EngineConfig, "Wrote ${core.modengine.write_config(b.settings)?}") } catch {
@@ -332,10 +336,7 @@ pub fn update(mut b: Bonfire, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
     }
 }
 
-priv fn Bonfire.focus(mut b: Bonfire, id: ui.Id, mut cmds: ui.Cmds<Msg>) {
-    cmds.focus(id)
-    b.reveal = .Some(id)
-}
+priv fn Bonfire.focus(mut b: Bonfire, id: ui.Id) { b.reveal = .Some(Reveal { id }) }
 
 priv fn Bonfire.current_install(b: Bonfire) -> u64 {
     b.installs().find_index({ r => r.path == b.settings.proton_path }) ?? 0
