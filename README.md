@@ -18,7 +18,7 @@
 
 - **Dark Souls: Remastered**, already installed.
 - **Proton or Wine.** If you play through Steam, you already have Proton.
-- **A recent 64-bit Linux system**, with glibc 2.43 or newer. To see yours, run `ldd --version`.
+- **A recent 64-bit Linux system**, with glibc 2.38 or newer (to see yours, run `ldd --version`) and a Vulkan driver.
 
 Bonfire doesn't include the game or any mods.
 
@@ -113,9 +113,14 @@ Click **Open log** at the top of the window. Try turning all mods off, then on a
 **Bonfire says it couldn't install my mod.**
 The message gives the reason. Usually the mod is already installed (remove it first), or the file isn't a ZIP.
 
+**Browse… or Install ZIP… does nothing, or says the file picker didn't open.**
+Install `xdg-desktop-portal` with the backend for your desktop, or `zenity`, or `kdialog`.
+
 **Bonfire doesn't start.**
 Start it from a terminal to see the message:
-- `version 'GLIBC_2.43' not found`: your Linux system is too old for this version.
+- `version 'GLIBC_2.38' not found`: your Linux system is too old for this version.
+- `Bonfire couldn't open its window`: install the Vulkan driver of your graphics card. Without one for it, `mesa-vulkan-drivers` (`vulkan-swrast` on Arch) draws the window on the processor.
+- `error while loading shared libraries`: install the library it names. Every desktop normally has them.
 - A message about FUSE: start it with `./Bonfire-*.AppImage --appimage-extract-and-run`.
 
 **Still stuck?** [Open an issue](https://github.com/polynux/dsr-mod-launcher/issues) and attach the log. The logs are in `~/.config/dev.polynux.bonfire/logs`. They contain folder paths with your user name, so check them before you share them.

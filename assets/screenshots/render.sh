@@ -1,18 +1,8 @@
 #!/bin/sh
-# Render the README pictures from the made-up states in src/scenes.rs.
-# No window opens, and the empty home folder keeps this machine's settings out.
+# Render the README pictures from the made-up states in app/scenes.blood. No window opens.
 set -eu
 cd "$(dirname "$0")/../.."
-cargo build --locked
-home=$(mktemp -d)
-trap 'rm -rf "$home"' EXIT
-render() {
-    env -i PATH=/usr/bin HOME="$home" XDG_RUNTIME_DIR="$home" \
-        target/debug/bonfire --snap "assets/screenshots/$1.png" --scene "$2" \
-        --size "$3" --scale 2 --at 1 >/dev/null 2>&1
-    echo "assets/screenshots/$1.png"
-}
-render launcher ready 1180x700
-render problems blocked 1180x700
-render mod-engine noengine 1180x960
-render proton-versions runtimes 1180x860
+./dev picture ready 1180x700 assets/screenshots/launcher.png
+./dev picture blocked 1180x700 assets/screenshots/problems.png
+./dev picture noengine 1180x960 assets/screenshots/mod-engine.png
+./dev picture runtimes 1180x860 assets/screenshots/proton-versions.png

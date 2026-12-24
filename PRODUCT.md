@@ -26,7 +26,7 @@ A small, Linux-native launcher that invokes Proton or Wine directly with the rig
 
 ## Capabilities and Constraints
 
-- One Rust program in `src/`; the window is drawn by Rune, pinned to one commit.
+- One Blood program: `core/` does the work, `app/` is the window, drawn by Blood's `ui` package. The compiler version is pinned.
 - Must work fully offline: nothing is loaded from the internet at runtime; everything is bundled.
 - Distributed as an AppImage only.
 - Does not download the game, ModEngine, or mods; opens the Nexus page and installs the ZIP the user downloaded.

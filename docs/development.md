@@ -1,65 +1,87 @@
 # Development
 
-Bonfire is a native Rust app. Its window is drawn by [Rune](https://github.com/anomalyco/rune). [DESIGN.md](../DESIGN.md) holds the rules for how it looks and behaves.
+Bonfire is written in [Blood](https://github.com/anomalyco/blood), and its window is drawn by Blood's `ui` package. [DESIGN.md](../DESIGN.md) holds the rules for how it looks and behaves.
 
-## Build
+Blood is a pre-alpha language: every release may change it. `workspace.blood` pins the version Bonfire is built with, and `blood` downloads that version by itself.
 
-You need Rust (built and tested with 1.100) and, for the AppImage, `mksquashfs` and `jq`:
+## Set up
+
+1. Install Blood. Read the script first if you like: it only writes to `~/.blood`.
+
+   ```sh
+   curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh
+   ```
+
+2. Install Clang 19 or newer, the headers `ui` needs, and `mksquashfs` for the AppImage.
+
+   ```sh
+   # Arch
+   sudo pacman -S --needed clang wayland libxkbcommon libxcb freetype2 harfbuzz fontconfig squashfs-tools
+   # Ubuntu 24.04
+   sudo apt install clang-20 libwayland-dev libxkbcommon-dev libxcb1-dev libxcb-randr0-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev squashfs-tools
+   ```
+
+3. Install [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1) into `/usr/local`. Blood accepts headers only from system folders. `package.sh` checks that it is this exact build.
+
+   ```sh
+   curl -fLO https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip
+   echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  wgpu-linux-x86_64-release.zip" | sha256sum -c &&
+     unzip wgpu-linux-x86_64-release.zip -d wgpu &&
+     sudo install -Dm644 -t /usr/local/include/webgpu wgpu/include/webgpu/*.h &&
+     sudo install -m755 wgpu/lib/libwgpu_native.so /usr/local/lib/ && sudo ldconfig
+   ```
+
+## Everyday commands
 
 ```sh
-sudo pacman -S --needed base-devel squashfs-tools jq
+./dev           # check and test everything
+./dev run       # run it
+./dev build     # target/bonfire
+./dev package   # target/appimage/Bonfire-<version>-x86_64.AppImage
+./dev picture blocked 900x640 /tmp/bonfire.png   # a made-up state from app/scenes.blood
+assets/screenshots/render.sh                     # the pictures in the README
 ```
 
-Then:
+The tests click and type in the real window without opening one, against throwaway game folders. `blood test core` runs the ones that need no native libraries.
 
-```sh
-cargo run --release   # run it
-./package.sh          # build target/appimage/Bonfire-<version>-x86_64.AppImage
-```
-
-An optimised build takes a few minutes. `package.sh` downloads the AppImage runtime once, from a pinned release, and checks its SHA-256 on every build.
-
-The AppImage carries no system libraries. It needs a glibc at least as new as the one on the machine that built it, and it draws with Vulkan (without a driver, on the CPU). Bonfire removes the AppImage's own variables from the environment of every program it starts, so Proton, Wine, gamescope and your browser run as if started from your desktop.
-
-Rune has no releases yet. `Cargo.toml` pins one commit of its `dev` branch: change it on purpose, then run the checks and look at the pictures again.
-
-### Checks
-
-```sh
-cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
-```
-
-The tests click and type in the real window without opening one, against throwaway game folders.
-
-To look at a state without opening a window, render it to a PNG. The states are made up and listed in `src/scenes.rs`. This works in debug builds only:
-
-```sh
-cargo run -- --snap /tmp/bonfire.png --scene blocked --size 900x640
-assets/screenshots/render.sh   # the pictures in the README
-```
+`package.sh` downloads the AppImage runtime once, from a pinned release, and checks its SHA-256 on every build. The AppImage carries `wgpu-native`; everything else, such as FreeType and the Wayland library, comes from the system. It needs a glibc at least as new as the one on the machine that built it. Bonfire removes the AppImage's own variables from the environment of every program it starts, so Proton, Wine, gamescope and your browser run as if started from your desktop.
 
 ## Project layout
 
 ```
-src/main.rs        the window, and Ctrl+Enter
-src/state.rs       everything the window shows, and every action
-src/view.rs        header, Launch and the Mods pane
-src/setup.rs       the Setup pane
-src/parts.rs       colours, text styles, buttons, switches, fields
-src/fields.rs      the typed-in settings, and which control fixes which problem
-src/scenes.rs      made-up states for pictures and tests
-src/tests.rs       drives the window without opening it
-src/settings.rs    persisted settings
-src/detect.rs      Steam libraries, DSR, Proton/GE-Proton/Wine, compatdata
-src/launch.rs      validation, launch plans, Proton/Wine env, gamescope wrapper, spawn + logs
-src/modengine.rs   modengine.toml generation, mods + DLL management
-src/install.rs     secure ZIP extraction, Mod Engine + mod installers
-src/open.rs        opening folders, logs and links with the desktop's default apps
-src/host.rs        clean environment for child processes when running as an AppImage
-assets/fonts/      Public Sans (SIL OFL, licence alongside)
-assets/screenshots/ README pictures, and the script that renders them
-docs/              this page, and how-it-works.md
+workspace.blood      the two packages, and the compiler version
+core/                everything without a window, and without native libraries
+  settings.blood     persisted settings, and path helpers
+  detect.blood       Steam libraries, DSR, Proton/GE-Proton/Wine, compatdata
+  launch.blood       validation, launch plans, Proton/Wine env, gamescope wrapper, logs
+  modengine.blood    modengine.toml generation, mods + DLL management
+  archive.blood      reading ZIP files of any size in small steps
+  install.blood      Mod Engine + mod installers
+  portal.blood       file dialogs: the desktop portal over D-Bus, zenity or kdialog
+  open.blood         opening folders, logs and links with the desktop's default apps
+  host.blood         clean environment for child processes when running as an AppImage
+  words.blood        splitting and quoting command lines
+app/                 the window
+  main.blood         the main loop, the worker threads, keyboard focus and scrolling
+  state.blood        everything the window shows, and every action
+  view.blood         header, Launch and the Mods pane
+  setup.blood        the Setup pane
+  parts.blood        colours, text styles, buttons, switches, fields
+  fields.blood       the typed-in settings, and which control fixes which problem
+  scenes.blood       made-up states for pictures and tests
+  snap.blood         renders a scene to a PNG; not part of the app
+tools/cc             Clang with the flags `ui` needs
+licences/            licences that travel with the AppImage
+assets/fonts/        Public Sans (SIL OFL, licence alongside), cut to three weights
 ```
+
+## Good to know about `ui` 0.0.22 on Linux
+
+- It uses inline assembly that Blood itself refuses in downloaded packages. `tools/cc` makes it leave that out.
+- It has no file dialogs, which is why `core/portal.blood` exists.
+- It only gives the keyboard to controls that are in view. `reveal` in `app/main.blood` scrolls to them first, and Tab goes through there too.
+- It ignores the weight axis of variable fonts. The three font files were cut from the variable one with `fonttools varLib.instancer --static public-sans.ttf wght=400` (550, 630).
+- When it renders without a window, it starts to click and type by itself after a few frames.
 
 ## References
 

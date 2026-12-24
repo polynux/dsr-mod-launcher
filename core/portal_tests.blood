@@ -1,0 +1,81 @@
+namespace core.portal
+
+/// The body of a portal's answer, with `extra` keys before the one that matters.
+priv fn answer(code: u32, uri: str) -> Vec<u8> {
+    let w = Wire {}
+    w.number(code)
+    let results = w.open(8)
+    w.align(8)
+    w.text("choices")
+    w.signature("a(ss)")
+    let choices = w.open(8)
+    w.align(8)
+    w.text("encoding")
+    w.text("utf8")
+    w.close(choices)
+    w.align(8)
+    w.text("writable")
+    w.signature("b")
+    w.number(1)
+    w.align(8)
+    w.text("current_filter")
+    w.signature("(sa(us))")
+    w.align(8)
+    w.text("ZIP archives")
+    let patterns = w.open(8)
+    w.align(8)
+    w.number(0)
+    w.text("*.zip")
+    w.close(patterns)
+    if !uri.is_empty() {
+        w.align(8)
+        w.text("uris")
+        w.signature("as")
+        let uris = w.open(4)
+        w.text(uri)
+        w.close(uris)
+    }
+    w.close(results)
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+test "finds the chosen path among everything else in the answer" {
+    assert chosen(answer(0, "file:///tmp/My%20Mods/%C3%A9p%C3%A9e%20100%25.zip"))? == .Some("/tmp/My Mods/épée 100%.zip")
+    assert chosen(answer(1, "file:///ignored")) ? is .None
+    assert chosen(answer(0, ""))? is .None
+    assert (try chosen(answer(0, "https://example.org/x.zip"))).is_err()
+}
+
+test "a message written here reads back the same" {
+    let body = Wire {}
+    body.text("hello")
+    let sent = call(7, "/a/path", "the.destination", "the.Interface", "TheMember", "s", body)
+    let fields_end = 16 + std.bytes.load_u32_le(sent, 12).to_u64()
+    let m = parse(sent, fields_end, (fields_end + 7) / 8 * 8)?
+    assert m.kind == 1 && m.path == "/a/path" && m.member == "TheMember"
+    let c = Reader { bytes: m.body.clone() }
+    assert c.text()? == "hello"
+}
+
+/// The bus is another program: whatever it sends is an answer or an error, never a crash.
+test "damaged answers are refused or harmless" (seed: u64, mut random: std.Tape) {
+    let body = answer(0, "file:///tmp/a.zip")
+    for _ in 0..random.pick(6) { body[random.pick(body.len())] = random.pick(256).to_u8() }
+    body.truncate(random.pick(body.len() + 1))
+    let got = try chosen(body)
+    assert got.is_ok() || got.is_err()
+}
+
+test "reads bus addresses" {
+    assert socket_path("unix:path=/run/user/1000/bus") == "/run/user/1000/bus"
+    assert socket_path("tcp:host=x;unix:guid=1,path=/tmp/a%20b") == "/tmp/a b"
+    assert socket_path("unix:abstract=/tmp/x") == ""
+    assert percent_decoded("%zz%4") == "%zz%4"
+}
+
+test "dialog tools get the folder and the filter" {
+    let r = Request { title: "T", start: "/games", filter: "ZIP archives", patterns: ["*.zip", "*.ZIP"] }
+    assert zenity_arguments(r) == ["--file-selection", "--title=T", "--filename=/games/", "--file-filter=ZIP archives | *.zip *.ZIP"]
+    assert kdialog_arguments(r) == ["--title", "T", "--getopenfilename", "/games", "ZIP archives (*.zip *.ZIP)"]
+    assert kdialog_arguments(Request { title: "T", folder: true })[2] == "--getexistingdirectory"
+}

@@ -107,6 +107,7 @@ Only `.dll` files inside those two folders are touched. If a file with the same 
 - Only `.zip` files are accepted. Unsafe paths and links are refused, and so are archives over 32 GiB.
 - `DarkSoulsRemastered.exe` and `start_protected_game.exe` are never replaced.
 - An existing mod folder or DLL is never replaced. Remove the old one first.
+- Every file is checked against its checksum. When something goes wrong, the new files are removed again.
 - Installing Mod Engine leaves `mods/`, `dllMods/`, `InactiveDLLs/` and an existing `modengine.toml` alone. Its other files are only replaced when **Replace existing engine files** is ticked.
 - The official [ModEngine2](https://github.com/soulsmods/ModEngine2) doesn't support this game. The [Simplified](https://www.nexusmods.com/darksoulsremastered/mods/766) version does.
 
@@ -118,3 +119,4 @@ Only `.dll` files inside those two folders are touched. If a file with the same 
 - `WINEDLLOVERRIDES` entries are separated by `;`. With Mod Engine on, Bonfire replaces any `dinput8` entry with `dinput8=n,b`.
 - Bonfire follows the process it started. With Proton, that is the `proton` script, which normally lives as long as the game. If the game outlives it, **Launch** becomes available again.
 - Bonfire never changes Steam's launch options or the anti-cheat.
+- Blood's `ui` package has no screen reader support on Linux yet, and no input methods (for example for Japanese) under Wayland.

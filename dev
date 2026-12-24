@@ -1,0 +1,23 @@
+#!/bin/sh
+# Everything about building Bonfire. `./dev` alone checks and tests it all.
+set -eu
+cd "$(dirname "$0")"
+PATH="$HOME/.blood/bin:$PATH"
+BLOOD_CC=$PWD/tools/cc
+export PATH BLOOD_CC
+command -v blood >/dev/null || { echo "Install Blood first: docs/development.md" >&2; exit 1; }
+[ -d .blood/pkgs ] || blood pkg fetch
+
+case ${1:-check} in
+    check) blood check && blood test ;;
+    run) shift; blood run bonfire.main -- "$@" ;;
+    build) mkdir -p target && blood build bonfire.main -o target/bonfire ;;
+    # ./dev picture SCENE WIDTHxHEIGHT OUT.png: a made-up state from app/scenes.blood, without a window.
+    picture)
+        mkdir -p target && blood build bonfire.snap.main --dev -o target/snap
+        # Two frames: after that, `ui` starts to click and type by itself.
+        env -u DISPLAY -u WAYLAND_DISPLAY target/snap "$2" "$3" --headless-render "$4" --frames 2
+        ;;
+    package) exec ./package.sh ;;
+    *) echo "usage: ./dev [check | run | build | picture SCENE WIDTHxHEIGHT OUT.png | package]" >&2; exit 1 ;;
+esac
