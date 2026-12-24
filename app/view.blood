@@ -37,6 +37,9 @@ pub fn draw(b: Bonfire, mut v: ui.View<Msg>) {
     let setup_bg = v.style(ui.Style { bg: .Some(STONE_2) })
     v.col("page", ui.Box { h: .Fill, style: page }) { mut v =>
         v.key(.Enter, ui.Mods { cmd: true }, .Launch)
+        // `ui`'s own Tab skips everything that is scrolled out of view.
+        v.key(.Tab, ui.Mods {}, .Walk { back: false })
+        v.key(.Tab, ui.Mods { shift: true }, .Walk { back: true })
         if width < STACKS_BELOW {
             launch(mut v, b, 26.0, 20.0, .Fill, .Fixed(62.0))
             v.scroll("body", ui.Box { h: .Fill }) { mut v =>
@@ -195,7 +198,7 @@ priv fn mods(mut v: ui.View<Msg>, b: Bonfire, gutter: f32, width: f32) {
         for d in b.dlls.inactive { dlls.push((d.name.clone(), d.path.clone(), false)) }
         dlls.sort_by { x, y => std.text.lower(x.0).cmp(std.text.lower(y.0)) }
 
-        v.col("about", ui.Box { gap: 12.0, pad: inner }) { mut v =>
+        v.col("about", ui.Box { gap: 12.0, pad: ui.Insets { bottom: if b.message(.Mods) is .Some(_) { 12.0 } else { 0.0 }, ..inner } }) { mut v =>
             if !b.settings.use_mod_engine && !(b.mods.is_empty() && dlls.is_empty()) {
                 v.col("engine-off", ui.Box { gap: 8.0 }) { mut v =>
                     paragraph(mut v, "text", "Mod Engine is off, so none of these will load.", 16.0, REGULAR, INK)

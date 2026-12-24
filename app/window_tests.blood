@@ -609,6 +609,29 @@ test "Launch stays pinned in a narrow window" {
     }
 }
 
+/// Tab reaches every field, those below the visible part included, and shows it.
+test "Tab walks through controls that are out of view" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("bonfire")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let r = scene_rig(t.path(), "open")
+        r.b.settings.game_dir = "${t.path()}/none"
+        let w = open_window(r, 1180.0, 700.0)
+        let seen: Set<u64> = Set.new()
+        for _ in 0..90 {
+            press(mut w, mut r, .Tab)
+            let _ = seen.insert(w.focused().bits)
+        }
+        for field in [Field.GameDir, Field.RuntimePath, Field.EngineConfig, Field.FrameCap, Field.DllOverrides] {
+            assert seen.contains(control_id(.Field(field)).bits)
+        }
+        let before = w.focused()
+        press(mut w, mut r, .Tab)
+        press(mut w, mut r, .Tab, ui.Mods { shift: true })
+        assert w.focused() == before
+    }
+}
+
 /// Whatever a click acts on shows the hand, and fields show the text cursor.
 test "the pointer shows what can be clicked" {
     provide { std.sys.Host } {

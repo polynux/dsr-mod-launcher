@@ -101,19 +101,41 @@ priv fn open_path(b: Bonfire, path: str) -> Option<str> needs { std.sys.Env, std
     }
 }
 
+/// The control Tab goes to from the one that has the keyboard, round and round.
+priv fn neighbour(scene: ui.Scene<Msg>, back: bool) -> Option<ui.Id> {
+    let d = scene.slab.v.decl
+    // A control sends a message or is a field, which `ui` makes from a button. One that is
+    // switched off is neither.
+    let stops = [d.id[i] for i in 0..d.len() if d.msg[i] is .Some(_) || d.kind[i] is ui.engine.Kind.Button]
+    if stops.is_empty() { return .None }
+    let last = stops.len() - 1
+    let next = match stops.find_index({ id => id == scene.focused() }) {
+        .None => if back { last } else { 0 }
+        .Some(i) => if back { if i == 0 { last } else { i - 1 } } else if i == last { 0 } else { i + 1 }
+    }
+    .Some(stops[next])
+}
+
 /// Bring the control that is to get the keyboard into view, then hand it over. Called once per
 /// turn, because scrolling takes a few frames. True while there is more to do.
 pub fn reveal<A>(mut scene: ui.Scene<Msg>, mut b: Bonfire, mut app: A, draw: (A, mut ui.View<Msg>) -> ()) -> bool {
+    if b.walk is .Some(back) {
+        b.walk = .None
+        if neighbour(scene, back) is .Some(id) { b.reveal = .Some(Reveal { id }) }
+    }
     let .Some(goal) = b.reveal else { return false }
     // A control that never shows up must not keep the window busy.
     if goal.turns > 120 { b.reveal = .None; return false }
     b.reveal = .Some(Reveal { turns: goal.turns + 1, ..goal })
     if scene.rect_of(goal.id) is .None { return true }
-    let pane = if scene.vp().w < STACKS_BELOW { ui.key("page").child("body") } else { setup_id() }
     if !goal.scrolled {
         b.reveal = .Some(Reveal { scrolled: true, ..goal })
-        if b.menu { scroll_to(mut scene, mut app, draw, options_id(), goal.id, 0.0) }
-        scroll_to(mut scene, mut app, draw, pane, if b.menu { options_id() } else { goal.id }, 24.0)
+        // From the inside out: a list scrolls to the control, and the pane around it to the list.
+        let id = goal.id
+        for pane in panes_around(scene, goal.id) {
+            scroll_to(mut scene, mut app, draw, pane, id)
+            id = pane
+        }
     }
     scene.input_with(mut app, .Focus { id: goal.id }, draw) { mut _a, move _msg, move cmds => move cmds }
     if scene.focused() != goal.id { return true }
@@ -121,10 +143,23 @@ pub fn reveal<A>(mut scene: ui.Scene<Msg>, mut b: Bonfire, mut app: A, draw: (A,
     false
 }
 
-priv fn scroll_to<A>(mut scene: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> (), pane: ui.Id, id: ui.Id, margin: f32) {
-    if id == pane { return }
+/// The scrolling containers a control sits in, innermost first.
+priv fn panes_around(scene: ui.Scene<Msg>, id: ui.Id) -> Vec<ui.Id> {
+    let d = scene.slab.v.decl
+    let out: Vec<ui.Id> = []
+    let .Some(node) = d.find(id) else { return out }
+    let at = d.parent[node.to_u64()]
+    while at != ui.NO_NODE {
+        if d.kind[at.to_u64()] is ui.engine.Kind.Scroll { out.push(d.id[at.to_u64()]) }
+        at = d.parent[at.to_u64()]
+    }
+    out
+}
+
+priv fn scroll_to<A>(mut scene: ui.Scene<Msg>, mut app: A, draw: (A, mut ui.View<Msg>) -> (), pane: ui.Id, id: ui.Id) {
     let .Some(area) = scene.rect_of(pane) else { return }
     let .Some(at) = scene.rect_of(id) else { return }
+    let margin = std.num.clamp((area.h - at.h) / 2.0, 0.0, 24.0)
     let above = at.y - margin - area.y
     let below = at.y + at.h + margin - area.y - area.h
     let dy = if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { return }
@@ -240,7 +275,7 @@ priv fn window_loop(jobs: std.sync.Channel<Work>, dialogs: std.sync.Channel<Dial
         if r.find_slot(ui.app.MAIN) is .Some(ix) {
             if r.take_slot(ix) is .Some(slot) {
                 // The view reads `b`, so its goal is taken out while the window handles it.
-                if b.reveal is .Some(_) {
+                if b.reveal is .Some(_) || b.walk is .Some(_) {
                     let shown = b.clone()
                     if reveal(mut slot.session.scene, mut b, mut shown, draw) { changed = true }
                 }

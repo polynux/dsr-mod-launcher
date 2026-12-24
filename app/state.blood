@@ -43,6 +43,8 @@ pub enum Msg {
     Screen(core.settings.GamescopeScreen)
     Typed { field: Field, change: ui.FieldChange }
     Browse(PickFor)
+    /// Tab, or Shift+Tab: the next control, or the one before.
+    Walk { back: bool }
     ToggleMenu
     /// Move the keyboard to another install in the open list.
     MenuTo(u64)
@@ -113,6 +115,8 @@ pub struct Bonfire {
     pub work: Vec<Work> = []
     /// A control that is about to get the keyboard.
     pub reveal: Option<Reveal> = .None
+    /// A Tab to act on, once the window says what comes next.
+    pub walk: Option<bool> = .None
     /// The flame of the header, burning and not.
     pub lit: ui.ImageId = ui.ImageId.none()
     pub unlit: ui.ImageId = ui.ImageId.none()
@@ -313,6 +317,7 @@ pub fn update(mut b: Bonfire, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std
         .Screen(screen) => { b.settings.gamescope_screen = screen; b.changed() }
         .Typed { field, change } => b.typed(field, move change)
         .Browse(what) => b.browse(what)
+        .Walk { back } => b.walk = .Some(back)
         .ToggleMenu => {
             b.menu = !b.menu && !b.installs().is_empty()
             b.focus(if b.menu { option_id(b.current_install()) } else { select_id() })
