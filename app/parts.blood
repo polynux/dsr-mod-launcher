@@ -1,0 +1,243 @@
+/// The pieces every part of the window is built from. DESIGN.md says what they are for.
+namespace bonfire
+
+pub const STONE_1: ui.Color = ui.Color.from_rgb(0x1a201e, 1.0)
+pub const STONE_2: ui.Color = ui.Color.from_rgb(0x242c29, 1.0)
+pub const STONE_3: ui.Color = ui.Color.from_rgb(0x303a36, 1.0)
+pub const STONE_4: ui.Color = ui.Color.from_rgb(0x414d48, 1.0)
+pub const EDGE: ui.Color = ui.Color.from_rgb(0x7c8a83, 1.0)
+pub const MOSS: ui.Color = ui.Color.from_rgb(0xb1beb6, 1.0)
+pub const INK: ui.Color = ui.Color.from_rgb(0xeef2ed, 1.0)
+pub const FLAME: ui.Color = ui.Color.from_rgb(0xf0a848, 1.0)
+pub const FLAME_HOVER: ui.Color = ui.Color.from_rgb(0xf8bd6c, 1.0)
+pub const FLAME_PRESS: ui.Color = ui.Color.from_rgb(0xdd9434, 1.0)
+pub const FLAME_INK: ui.Color = ui.Color.from_rgb(0x1d1509, 1.0)
+pub const ERROR: ui.Color = ui.Color.from_rgb(0xff9f8a, 1.0)
+const WHITE: ui.Color = ui.Color.from_rgb(0xffffff, 1.0)
+
+/// Public Sans in the three weights the window uses. `main` registers the files.
+pub const REGULAR: u8 = ui.FACE_USER
+pub const MEDIUM: u8 = ui.FACE_USER + 1
+pub const SEMIBOLD: u8 = ui.FACE_USER + 2
+
+// Text
+
+pub fn ink(mut v: ui.View<Msg>, size: f32, face: u8, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font.sized(size, face), color: .Some(color) })
+}
+
+/// Inside an open Setup row, content sits this far in, so that the fill behind a switch can
+/// reach past it while its mark lines up.
+pub const INSET: ui.Insets = ui.Insets { left: 12.0, right: 12.0 }
+
+/// Text that wraps inside whatever width it gets.
+pub fn paragraph(mut v: ui.View<Msg>, key: str, text: str, size: f32, face: u8, color: ui.Color) {
+    let st = ink(mut v, size, face, color)
+    v.text_box(key, text, .Fill, .Hug, st)
+}
+
+pub fn help(mut v: ui.View<Msg>, key: str, text: str) { paragraph(mut v, key, text, 14.0, REGULAR, MOSS) }
+
+pub fn heading(mut v: ui.View<Msg>, key: str, text: str, size: f32) {
+    let st = ink(mut v, size, SEMIBOLD, INK)
+    v.text(key, text, st)
+}
+
+pub fn label(mut v: ui.View<Msg>, text: str) {
+    let st = ink(mut v, 16.0, MEDIUM, INK)
+    v.text("label", text, st)
+}
+
+/// `help` on its own between the fields of a Setup row.
+pub fn aside(mut v: ui.View<Msg>, key: str, text: str) { v.col(key, ui.Box { pad: INSET }) { mut v => help(mut v, "text", text) } }
+
+/// How the last action went, where it was started.
+pub fn report(mut v: ui.View<Msg>, b: Bonfire, spot: Spot) {
+    if b.message(spot) is .Some(m) { paragraph(mut v, "report", m.text, 14.0, REGULAR, if m.failed { ERROR } else { INK }) }
+}
+
+pub fn issue_line(mut v: ui.View<Msg>, index: u64, issue: Issue) {
+    paragraph(mut v, "issue-$index", issue.text, 14.0, REGULAR, if issue.blocking { ERROR } else { INK })
+}
+
+// Buttons
+
+@derive(Copy, Eq)
+pub enum Look {
+    Plain
+    /// For side actions next to a label.
+    Small
+    /// The next thing to do. Filled with ink, because only Launch is allowed to burn.
+    Primary
+}
+
+const BUTTON_FONT: ui.Font = ui.Font.aligned(15.0, MEDIUM, .Center)
+
+fn Look.height(l: Look) -> f32 { if l == .Small { 30.0 } else { 38.0 } }
+fn Look.pad(l: Look) -> f32 { if l == .Small { 12.0 } else { 16.0 } }
+
+/// The look of a button, shared by real buttons and the Change chip in a Setup row.
+fn face(look: Look, on: bool) -> ui.Style {
+    let (fill, edge, text, hover, pressed) = if !on { (ui.Color.clear(), STONE_4, EDGE, ui.Color.clear(), ui.Color.clear()) }
+        else if look == .Primary { (INK, INK, STONE_1, WHITE, MOSS) }
+        else { (STONE_3, EDGE, INK, STONE_4, STONE_2) }
+    ui.Style {
+        font: BUTTON_FONT, radius: 5.0, border_w: 1.0
+        pad: ui.Insets.xy(look.pad(), if look == .Small { 5.0 } else { 9.0 })
+        bg: .Some(fill), border: .Some(edge), color: .Some(text)
+        hover_bg: .Some(hover), pressed_bg: .Some(pressed)
+        hover_border: .Some(if on { INK } else { edge }), pressed_border: .Some(if on { FLAME } else { edge })
+    }
+}
+
+pub fn button(mut v: ui.View<Msg>, key: str, name: str, look: Look, on: bool, move msg: Msg) {
+    let st = v.style(face(look, on))
+    if on {
+        v.button_box(key, name, .Hug, .Fixed(look.height()), st, move msg)
+    } else {
+        v.row(key, ui.Box { w: .Hug, h: .Fixed(look.height()), align: .Center, pad: ui.Insets.xy(look.pad() + 1.0, 0.0), style: st }) { mut v =>
+            v.describe(ui.DISABLED, "")
+            let text = ink(mut v, 15.0, MEDIUM, EDGE)
+            v.text("name", name, text)
+        }
+    }
+}
+
+/// Something that looks like a button inside a row that is the real one, and lights up with it.
+pub fn chip(mut v: ui.View<Msg>, name: str) {
+    let st = v.style(ui.Style { inherit_hover: true, ..face(.Small, true) })
+    v.row("chip", ui.Box { w: .Hug, h: .Fixed(30.0), align: .Center, pad: ui.Insets.xy(13.0, 0.0), style: st }) { mut v =>
+        v.decorative()
+        let text = ink(mut v, 15.0, MEDIUM, INK)
+        v.text("name", name, text)
+    }
+}
+
+/// How wide a button gets, for `flow`.
+pub fn button_width(mut v: ui.View<Msg>, name: str, look: Look) -> f32 { v.measure_text(name, BUTTON_FONT) + 2.0 * look.pad() + 2.0 }
+
+/// Which items go on which line, when lines are `room` wide. An item too wide gets its own line.
+pub fn flow(widths: Vec<f32>, gap: f32, room: f32) -> Vec<Vec<u64>> {
+    let lines: Vec<Vec<u64>> = []
+    let used: f32 = 0.0
+    for i in 0..widths.len() {
+        if lines.is_empty() || used + gap + widths[i] > room {
+            lines.push([i])
+            used = widths[i]
+        } else {
+            let last = lines.len() - 1
+            lines[last].push(i)
+            used += gap + widths[i]
+        }
+    }
+    lines
+}
+
+// Choices
+
+fn pt(x: f32, y: f32) -> ui.canvas.Pt { ui.canvas.Pt { x, y } }
+
+priv fn checkbox(mut v: ui.View<Msg>, on: bool) {
+    let st = v.style(if on { ui.Style { radius: 4.0, bg: .Some(INK) } } else {
+        ui.Style { radius: 4.0, border_w: 1.5, border: .Some(EDGE), hover_border: .Some(INK), inherit_hover: true }
+    })
+    v.stack("box", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: st }) { mut v =>
+        v.decorative()
+        if on {
+            v.canvas("mark", ui.Size { w: 22.0, h: 22.0 }) { mut c, _t =>
+                let pen = ui.canvas.StrokeStyle { ink: STONE_1, width: 2.5 }
+                c.line(pt(6.0, 11.5), pt(9.7, 15.0), pen)
+                c.line(pt(9.7, 15.0), pt(16.0, 7.5), pen)
+            }
+        }
+    }
+}
+
+/// A whole row that acts as one checkbox: its mark, its name, and an optional note at the end.
+pub fn check_row(mut v: ui.View<Msg>, key: str, name: str, size: f32, on: bool, note: str, move msg: Msg) {
+    let st = v.style(ui.Style {
+        radius: 5.0, pad: ui.Insets.xy(12.0, 8.0), hover_bg: .Some(STONE_2), pressed_bg: .Some(STONE_3)
+    })
+    v.row(key, ui.Box { style: st, gap: 12.0, align: .Center, min_h: if size > 16.0 { 48.0 } else { 40.0 } }) { mut v =>
+        v.on_click(move msg)
+        v.describe(if on { ui.CHECKED } else { 0 }, name)
+        checkbox(mut v, on)
+        paragraph(mut v, "name", name, size, if on { MEDIUM } else { REGULAR }, if on { INK } else { MOSS })
+        if !note.is_empty() {
+            let mono = ink(mut v, 13.0, ui.FACE_MONO, MOSS)
+            v.text("note", note, mono)
+        }
+    }
+}
+
+/// A setting that is on or off, with a line about what it does.
+pub fn switch(mut v: ui.View<Msg>, b: Bonfire, key: str, name: str, note: str, flag: Flag) {
+    v.col("$key-switch", ui.Box {}) { mut v =>
+        check_row(mut v, key, name, 16.0, b.flag(flag), "", .Flip(flag))
+        if !note.is_empty() {
+            v.col("about", ui.Box { pad: ui.Insets { left: 46.0, right: 12.0 } }) { mut v => help(mut v, "note", note) }
+        }
+    }
+}
+
+/// Two or three choices side by side.
+pub fn segments(mut v: ui.View<Msg>, key: str, title: str, names: [str], current: u64, pick: u64 -> Msg) {
+    v.col(key, ui.Box { gap: 6.0, pad: INSET }) { mut v =>
+        label(mut v, title)
+        v.row("choices", ui.Box { w: .Hug }) { mut v =>
+            for i in 0..names.len() {
+                let on = i == current
+                let left: f32 = if i == 0 { 5.0 } else { 0.0 }
+                let right: f32 = if i + 1 == names.len() { 5.0 } else { 0.0 }
+                let st = v.style(ui.Style {
+                    font: BUTTON_FONT, pad: ui.Insets.xy(14.0, 9.0), border_w: 1.0, border: .Some(EDGE)
+                    radii: .Some(ui.CornerRadii { tl: left, tr: right, br: right, bl: left })
+                    bg: .Some(if on { INK } else { ui.Color.clear() }), color: .Some(if on { STONE_1 } else { INK })
+                    hover_bg: .Some(if on { INK } else { STONE_3 }), pressed_bg: .Some(if on { INK } else { STONE_4 })
+                    pressed_border: .Some(FLAME)
+                })
+                v.button_box("$i", names[i], .Hug, .Fixed(38.0), st, pick(i))
+                v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
+            }
+        }
+    }
+}
+
+// Text fields
+
+/// The input box alone. An empty one shows `placeholder`.
+pub fn input(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, field: Field, placeholder: str, width: ui.Sizing) {
+    let f = b.edits[field.index()]
+    let invalid = issues.any({ i => i.blocking && i.is_for(.Field(field)) })
+    let edge = if invalid { ERROR } else { EDGE }
+    let font = if field.info().number { ui.Font.sized(16.0, REGULAR) } else { ui.Font.sized(13.5, ui.FACE_MONO) }
+    let st = v.style(ui.Style {
+        font, radius: 5.0, pad: ui.Insets.xy(12.0, 10.0), bg: .Some(STONE_2), hover_bg: .Some(STONE_2), pressed_bg: .Some(STONE_2)
+        border_w: 1.0, border: .Some(edge), hover_border: .Some(if invalid { ERROR } else { MOSS }), pressed_border: .Some(FLAME)
+        color: .Some(if f.value.is_empty() { EDGE } else { INK }), caret_ink: .Some(FLAME)
+    })
+    v.text_field("input", placeholder, f, .{ w: width, h: .Fixed(42.0), style: st }) { move change => .Typed { field, change: move change } }
+}
+
+/// What belongs under a field: a note, then the problems it causes.
+pub fn notes(mut v: ui.View<Msg>, issues: Vec<Issue>, field: Field, note: str) {
+    if !note.is_empty() { help(mut v, "note", note) }
+    for i in 0..issues.len() { if issues[i].is_for(.Field(field)) { issue_line(mut v, i, issues[i]) } }
+}
+
+/// A labelled input with its Browse button, an explanation and its problems.
+pub fn text_field(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, field: Field, name: str, placeholder: str, note: str) {
+    let info = field.info()
+    // An app ID is short, and its box says so.
+    v.col(field.key(), ui.Box { gap: 6.0, pad: INSET, w: if field == .SteamAppId { .Fixed(224.0) } else { .Fill } }) { mut v =>
+        v.row("top", ui.Box { min_h: 30.0, align: .Center }) { mut v =>
+            label(mut v, name)
+            v.space()
+            if info.pick is .Some(_) { button(mut v, "browse", "Browse…", .Small, true, .Browse(.Field(field))) }
+            if field == .EngineConfig { button(mut v, "write", "Write now", .Small, b.has_game(), .WriteConfig) }
+        }
+        input(mut v, b, issues, field, placeholder, .Fill)
+        notes(mut v, issues, field, note)
+        if field == .EngineConfig { report(mut v, b, .EngineConfig) }
+    }
+}

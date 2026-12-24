@@ -1,0 +1,38 @@
+/// Renders a made-up state to a PNG without opening a window. A development tool, not part of
+/// the app: `snap SCENE WIDTHxHEIGHT --headless-render out.png --frames 30`.
+namespace bonfire.snap
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost } {
+        let args = std.os.args()
+        if args.len() < 2 || !bonfire.SCENES.any({ s => s == args[0] }) {
+            std.sys.Stdio.eprintln("usage: snap SCENE WIDTHxHEIGHT --headless-render out.png --frames 30")
+            return 1
+        }
+        let size = args[1].split("x")
+        let w = (std.num.parse_u64(size[0]) ?? 1180).to_f32()
+        let h = (std.num.parse_u64(size[size.len() - 1]) ?? 860).to_f32()
+        // Never a folder with real settings in it.
+        let b = bonfire.Bonfire.load("${std.sys.Env.var("TMPDIR") ?? "/tmp"}/bonfire-snap-${std.sys.Process.pid()}")
+        let _ = try std.sys.Fs.remove_tree(b.config_dir)
+        bonfire.show_scene(mut b, args[0])
+
+        let r = ui.app.Runner.open<ui.app.Main, bonfire.Msg>()
+        defer r.close()
+        let assets = bonfire.assets_dir()
+        r.set_fonts(bonfire.font_files(assets))
+        // `ui` clicks and types by itself when it renders like this, so messages go nowhere.
+        let loaded = false
+        while r.next(mut b, { _b, mut sh => sh.window(ui.app.MAIN, "Bonfire", w, h) }, { _id, b, mut v => bonfire.draw(b, mut v) }, { mut _b, move _msg, mut _cmds => {} }) {
+            if loaded { continue }
+            if !r.is_open(ui.app.MAIN) { return 2 }
+            loaded = true
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                b.lit = bonfire.load_picture(mut sh, "$assets/mark-lit.png")
+                b.unlit = bonfire.load_picture(mut sh, "$assets/mark-unlit.png")
+            }
+            r.invalidate_all()
+        }
+        0
+    }
+}

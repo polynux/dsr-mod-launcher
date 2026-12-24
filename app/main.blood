@@ -1,4 +1,243 @@
 /// Bonfire: a Dark Souls: Remastered mod launcher for Linux.
 namespace bonfire
 
-pub fn main() -> u8 { 0 }
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ui.WindowHost } { run() }
+}
+
+/// The font and the pictures: next to the program in an AppImage, or in the source folder.
+pub fn assets_dir() -> str needs { std.sys.Fs, std.sys.Process } {
+    let exe = std.sys.Process.self_path() ?? ""
+    let installed = std.path.join(core.settings.parent(core.settings.parent(exe)), "share/bonfire")
+    if core.settings.is_dir(installed) { installed } else { "assets" }
+}
+
+/// `path` with a slash in it, which is how `ui` tells a font file from a font's name.
+pub fn font_files(assets: str) -> ui.app.FontSet {
+    let fonts = ui.app.FontSet.new()
+    fonts.add(REGULAR, "$assets/fonts/PublicSans-Regular.ttf")
+    fonts.add(MEDIUM, "$assets/fonts/PublicSans-Medium.ttf")
+    fonts.add(SEMIBOLD, "$assets/fonts/PublicSans-SemiBold.ttf")
+    fonts
+}
+
+pub fn load_picture(mut sh: ui.Window, path: str) -> ui.ImageId needs { std.sys.Fs, ui.WindowHost } {
+    let bytes = std.sys.Fs.read(path) catch { _ => return ui.ImageId.none() }
+    let picture = image.decode(bytes, image.Caps.default()) catch { _ => return ui.ImageId.none() }
+    sh.upload_image(picture.pixels, picture.w.to_u64(), picture.h.to_u64())
+}
+
+priv fn window(b: Bonfire, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, "Bonfire", ui.app.WindowSpec {
+        kind: .Standard { initial_size: ui.app.Size.new(1180.0, 860.0), min: .Some(ui.app.Size.new(360.0, 420.0)), close: .Ask }
+    })
+    sh.on_close(.Close)
+    // Slow work and the game end on their own, so look now and then while there is any.
+    if b.busy || b.picking || b.runtimes.is_empty() { sh.every("work", std.time.millis(100), .Tick) }
+    if b.running is .Some(_) { sh.every("game", std.time.millis(500), .Tick) }
+}
+
+/// A file dialog to show.
+linear struct Dialog { what: PickFor, request: core.portal.Request, bus: core.portal.Connection }
+
+/// Do slow work until there is no more, and send back how each piece ended. The environment is a
+/// copy, because threads can't share the real one.
+priv fn install_worker(env: std.sys.EnvMap, jobs: std.sync.Channel<Work>, done: std.sync.Channel<Done>)
+    needs { std.sys.Clock, std.sys.Fs }
+{
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        while (try jobs.recv()).ok() is .Some(job) {
+            if perform(job) is .Some(result) { let _ = done.send(move result) }
+        }
+    }
+}
+
+/// Show dialogs until there are no more.
+priv fn dialog_worker(env: std.sys.EnvMap, dialogs: std.sync.Channel<Dialog>, done: std.sync.Channel<Done>, quit: std.sync.Atomic<bool>)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process }
+{
+    provide { std.sys.Env.Fixed(env.clone()) } {
+        while move (try dialogs.recv()).ok() is .Some(asked) {
+            let Dialog { what, request, bus } = move asked
+            let _ = done.send(.Picked { what, result: try core.portal.pick(move bus, request, quit) })
+        }
+    }
+}
+
+/// Do one piece of slow work here and now.
+pub fn perform(job: Work) -> Option<Done> needs { std.sys.Clock, std.sys.Env, std.sys.Fs } {
+    match job {
+        .InstallMod { game, zip } => .Some(.Mod { game: game.clone(), zip: zip.clone(), result: try core.install.install_mod(game, zip) })
+        .InstallEngine { game, zip, overwrite } => .Some(.Engine { game: game.clone(), result: try core.install.install_engine(game, zip, overwrite) })
+        .Detect { settings, fill } => .Some(.Found { found: core.detect.detect(settings), fill })
+        _ => .None
+    }
+}
+
+priv fn drop_dialog(move d: Dialog) needs { std.sys.Net } {
+    let Dialog { what: _, request: _, bus } = move d
+    core.portal.Connection.close(move bus)
+}
+
+fn dialog(kind: Pick, start: str) -> core.portal.Request {
+    let start = start.clone()
+    match kind {
+        .Folder => core.portal.Request { title: "Choose a folder", folder: true, start }
+        .File => core.portal.Request { title: "Choose a file", start }
+        .Exe => core.portal.Request { title: "Choose a file", start, filter: "Windows programs", patterns: ["*.exe", "*.EXE"] }
+        .Zip => core.portal.Request { title: "Choose a .zip archive", start, filter: "ZIP archives", patterns: ["*.zip", "*.ZIP"] }
+    }
+}
+
+/// Hand a folder, a log or a config to the desktop.
+priv fn open_path(b: Bonfire, path: str) -> Option<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let roots: Vec<str> = [b.config_dir.clone()]
+    if b.has_game() { roots.push(core.settings.expand_tilde(b.settings.game_dir)) }
+    try {
+        let target = core.open.openable_path(roots, path)?
+        if core.open.xdg_open(target) { .None } else { .Some("Could not open $target.") }
+    } catch {
+        core.settings.Problem { text } => .Some(text)
+    }
+}
+
+/// Scroll the list and the pane around the control that just got the keyboard, until it shows.
+pub fn reveal(mut scene: ui.Scene<Msg>, mut b: Bonfire) {
+    let .Some(id) = b.reveal else { return }
+    if scene.rect_of(id) is .None { return }
+    b.reveal = .None
+    let pane = if scene.vp().w < STACKS_BELOW { ui.key("page").child("body") } else { setup_id() }
+    if b.menu { scroll_to(mut scene, mut b, options_id(), id, 0.0) }
+    scroll_to(mut scene, mut b, pane, if b.menu { options_id() } else { id }, 24.0)
+}
+
+priv fn scroll_to(mut scene: ui.Scene<Msg>, mut b: Bonfire, pane: ui.Id, id: ui.Id, margin: f32) {
+    if id == pane { return }
+    let .Some(area) = scene.rect_of(pane) else { return }
+    let .Some(at) = scene.rect_of(id) else { return }
+    let above = at.y - margin - area.y
+    let below = at.y + at.h + margin - area.y - area.h
+    let dy = if above < 0.0 { above } else if below > 0.0 { std.num.min(below, above) } else { return }
+    // `ui` has no call for this, so it gets the wheel turn that would do it, at the pane's edge
+    // where no other list is in the way. A wheel turn sends no message.
+    scene.input_with(mut b, .Wheel { x: area.x + 2.0, y: area.y + area.h / 2.0, dy, precise: true }, draw) { mut _b, move _msg, move cmds => move cmds }
+}
+
+/// A hand over everything that can be clicked, a text cursor over fields.
+pub fn cursor(scene: ui.Scene<Msg>) -> ui.PointerCursor {
+    let over = scene.hovered()
+    if over.is_none() { return .Default }
+    for info in FIELDS { if over == control_id(.Field(info.field)) { return .Text } }
+    .Pointer
+}
+
+priv fn run() -> u8 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost } {
+    let jobs = std.sync.Channel.new<Work>(0)
+    let dialogs = std.sync.Channel.new<Dialog>(0)
+    let done = std.sync.Channel.new<Done>(0)
+    let quit = std.sync.Atomic.new(false)
+    let status: u8 = 0
+    let env = std.sys.EnvMap.empty()
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.bytes.to_str(e.key) catch { _ => continue }
+        env = std.sys.EnvMap.set_bytes(move env, key, e.value.view_of()) ?? std.sys.EnvMap.empty()
+    }
+    scope {
+        // A dialog can stay open for minutes, so it doesn't share a thread with the installs.
+        let a = fork { install_worker(env, jobs, done) }
+        let c = fork { dialog_worker(env, dialogs, done, quit) }
+        status = window_loop(jobs, dialogs, done)
+        // An install that is under way ends properly before Bonfire does.
+        quit.store(true, .Relaxed)
+        jobs.close()
+        dialogs.close()
+        std.tasks.Task.join_ok(move a)
+        std.tasks.Task.join_ok(move c)
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.close_drain(move dialogs) { move d => drop_dialog(move d) }
+    std.sync.Channel.release(move done)
+    status
+}
+
+priv fn window_loop(jobs: std.sync.Channel<Work>, dialogs: std.sync.Channel<Dialog>, done: std.sync.Channel<Done>) -> u8
+    needs { std.sys.Host, ui.WindowHost }
+{
+    let b = Bonfire.load(core.settings.config_dir())
+    b.work.push(.Detect { settings: b.settings.clone(), fill: false })
+    let assets = assets_dir()
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_fonts(font_files(assets))
+    let games = Vec.new_linear<core.launch.Game>()
+    defer Vec.drain_with(move games) { move game => core.launch.Game.release(move game) }
+
+    let opened = false
+    while r.next(mut b, window, { _id, b, mut v => draw(b, mut v) }, { mut b, move msg, mut cmds => update(mut b, move msg, mut cmds) }) {
+        if !opened {
+            if !r.is_open(ui.app.MAIN) {
+                std.sys.Stdio.eprintln("Bonfire couldn't open its window. It needs a Wayland or X11 desktop and a Vulkan driver.")
+                return 2
+            }
+            opened = true
+            let _ = r.with_window(ui.app.MAIN) { mut sh =>
+                b.lit = load_picture(mut sh, "$assets/mark-lit.png")
+                b.unlit = load_picture(mut sh, "$assets/mark-unlit.png")
+            }
+            r.invalidate_all()
+        }
+        let changed = false
+        let work = std.mem.take(mut b.work)
+        for w in move work {
+            changed = true
+            match move w {
+                .Launch => {
+                    try {
+                        let game = core.launch.start(b.settings, b.config_dir)?
+                        b.started(.Ok(Running { pid: game.pid, log: game.log.clone() }))
+                        games.push_linear(move game)
+                    } catch {
+                        core.settings.Problem { text } => b.started(.Err(core.settings.Problem { text }))
+                    }
+                }
+                .Open(path) => b.error = open_path(b, path)
+                .OpenUrl(url) => if !core.open.xdg_open(url) { b.say(.Engine, "Could not open a browser. Open $url yourself.", true) }
+                .Copy { text, name } => {
+                    let copied = false
+                    let _ = r.with_window(ui.app.MAIN) { mut sh => copied = sh.clipboard_write(text) }
+                    b.say(.Command, if copied { "$name copied." } else { "Couldn't copy the ${std.text.lower(name)}." }, !copied)
+                }
+                .Pick { what, kind, start } => {
+                    let asked = Dialog { what, request: dialog(kind, start), bus: core.portal.connect() }
+                    match move dialogs.send(move asked) {
+                        .Ok(_) => {}
+                        .Err(.Full { item } | .Closed { item }) => drop_dialog(move item)
+                    }
+                }
+                other => { let _ = jobs.send(move other) }
+            }
+        }
+        while done.try_recv() is .Ok(result) {
+            changed = true
+            b.finish(move result)
+        }
+        if games.len() > 0 && games[0].poll() is .Ended { code } {
+            changed = true
+            core.launch.log_exit(games[0].log, code)
+            if (try games.pop_linear()).ok() is .Some(game) { core.launch.Game.release(move game) }
+            b.exited(code)
+        }
+        if r.find_slot(ui.app.MAIN) is .Some(ix) {
+            if r.take_slot(ix) is .Some(slot) {
+                reveal(mut slot.session.scene, mut b)
+                let _ = slot.sh.set_cursor(cursor(slot.session.scene))
+                r.restore_slot(ix, move slot)
+            }
+        }
+        if changed {
+            r.invalidate_all()
+            r.wake_now()
+        }
+    }
+    0
+}

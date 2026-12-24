@@ -1,0 +1,103 @@
+/// Made-up states for the README pictures and the tests. None of them touches the disk or shows
+/// anything from this machine.
+namespace bonfire
+
+pub const SCENES: [str; 12] = [
+    "ready", "open", "blocked", "blocked-open", "wine", "noengine", "runtimes", "display", "running", "exited", "empty", "many",
+]
+
+const GAME: str = "/home/player/.local/share/Steam/steamapps/common/DARK SOULS REMASTERED"
+const TOOLS: str = "/home/player/.local/share/Steam/compatibilitytools.d"
+const NO_PROTON: str = "Choose a Proton install (the `proton` script inside your Proton folder)."
+
+priv fn entry(name: str, enabled: bool) -> core.modengine.ModInfo {
+    core.modengine.ModInfo { name: name.clone(), path: "mods/$name", enabled }
+}
+
+priv fn install(name: str, path: str, kind: core.settings.RuntimeKind) -> core.detect.RuntimeInstall {
+    core.detect.RuntimeInstall { name: name.clone(), path: path.clone(), kind }
+}
+
+/// Everything set up, two mods and one DLL on.
+priv fn ready(mut b: Bonfire) {
+    let proton = "$TOOLS/GE-Proton9-20/proton"
+    b.settings = core.settings.Settings {
+        game_dir: GAME, proton_path: proton.clone()
+        compat_data: "/home/player/.local/share/Steam/steamapps/compatdata/570940"
+        steam_root: "/home/player/.local/share/Steam"
+        wine_prefix: .Some("/home/player/.local/share/bonfire/wineprefix")
+        use_gamescope: true, gamescope_output_width: 2560, gamescope_output_height: 1440
+        gamescope_fps: 60, gamescope_screen: .Fullscreen
+    }
+    b.mods = [entry("Classic Bonfire", true), entry("Daughters of Ash", true), entry("Prepare to Die Again", false), entry("Re-Remastered textures", false)]
+    b.dlls = core.modengine.DllMods {
+        active: [core.modengine.DllFile { name: "DSFix.dll", path: "/games/DSFix.dll" }]
+        inactive: [core.modengine.DllFile { name: "PvPWatchdog.dll", path: "/games/PvPWatchdog.dll" }]
+    }
+    b.runtimes = [
+        install("GE-Proton9-20", proton, .Proton),
+        install("Proton 9.0 (Beta)", "/home/player/.local/share/Steam/steamapps/common/Proton 9.0/proton", .Proton),
+        install("System Wine", "/usr/bin/wine", .Wine),
+    ]
+    b.validation = core.launch.Validation {
+        overrides: "dinput8=n,b"
+        command: "cd '$GAME' && WINEDLLOVERRIDES=dinput8=n,b STEAM_COMPAT_DATA_PATH=${b.settings.compat_data} /usr/bin/gamescope -W 2560 -H 1440 -r 60 -f -- $proton run '$GAME/DarkSoulsRemastered.exe'"
+        game_dir_exists: true, game_exe_exists: true, dinput8_present: true, gamescope_available: true
+    }
+}
+
+pub fn show_scene(mut b: Bonfire, name: str) {
+    ready(mut b)
+    let all: Vec<Row> = [r for r in ROWS]
+    match name {
+        "open" => {
+            b.open = all
+            b.validation.warnings = ["The Proton prefix does not exist yet. Proton will create it on the first launch."]
+        }
+        "blocked" => {
+            b.validation.errors = ["Game folder not found: $GAME", NO_PROTON]
+            b.validation.game_dir_exists = false
+            b.validation.game_exe_exists = false
+        }
+        "blocked-open" => {
+            b.open = all
+            b.validation.errors = [NO_PROTON, "Gamescope output resolution needs both width and height, or leave both at 0.", "Could not parse arguments: missing closing quote"]
+        }
+        "wine" => {
+            b.settings.runtime = .Wine
+            b.settings.proton_path = "/usr/bin/wine"
+            b.settings.use_mod_engine = false
+            b.settings.use_gamescope = false
+            b.open = all
+        }
+        "noengine" => {
+            b.validation.dinput8_present = false
+            b.validation.warnings = ["dinput8.dll was not found in the game folder. Install Simplified ModEngine 2 there, or mods will not load."]
+            b.open = [.ModEngine]
+        }
+        "runtimes" => {
+            for i in 0..40u64 { b.runtimes.push(install("GE-Proton8-${40 - i}", "$TOOLS/GE-Proton8-${40 - i}/proton", .Proton)) }
+            b.open = [.Runtime]
+            b.menu = true
+        }
+        "display" => b.open = [.Display]
+        "running" => b.running = .Some(Running { pid: 48213, log: "/logs/launch.log" })
+        "exited" => {
+            b.last_exit = .Some(Exit { code: .Some(1), log: "/logs/launch.log" })
+            b.say(.Mods, "Installed Classic Bonfire into mods/Classic Bonfire/ (12 files, 3.4 MiB).")
+        }
+        "empty" => {
+            b.settings = core.settings.Settings { wine_prefix: .Some("/home/player/.local/share/bonfire/wineprefix") }
+            b.mods = []
+            b.dlls = core.modengine.DllMods {}
+            b.validation = core.launch.Validation { errors: ["Choose the Dark Souls: Remastered game folder.", NO_PROTON] }
+        }
+        "many" => {
+            b.mods.push(entry("A 4K community texture pack, v2.3, with a very long folder name", false))
+            for i in 1..=60u64 { b.mods.push(entry("Demo mod $i", i % 3 == 0)) }
+        }
+        _ => {}
+    }
+    b.sync_edits()
+    b.mark_saved()
+}

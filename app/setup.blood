@@ -1,0 +1,271 @@
+/// The Setup pane: one-line answers that open in place to be edited.
+namespace bonfire
+
+fn setup(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, gutter: f32, width: f32) {
+    v.col("head", ui.Box { gap: 8.0, pad: ui.Insets { left: gutter, right: gutter, top: 24.0, bottom: 16.0 } }) { mut v =>
+        v.row("title", ui.Box { gap: 12.0, align: .Center, min_h: 38.0 }) { mut v =>
+            heading(mut v, "name", "Setup", 21.0)
+            if width > 400.0 {
+                let small = ink(mut v, 14.0, REGULAR, MOSS)
+                v.text("saved", if b.is_saved() { "All changes saved" } else { "Unsaved changes" }, small)
+            }
+            v.space()
+            // With no game folder, detecting is the next thing to do.
+            button(mut v, "detect", "Detect installs", if b.has_game() { .Plain } else { .Primary }, !b.busy, .Detect)
+        }
+        report(mut v, b, .Setup)
+    }
+    v.col("rows", ui.Box { gap: 2.0, pad: ui.Insets { left: gutter - HANG, right: gutter - HANG, bottom: 32.0 } }) { mut v =>
+        for row in ROWS { setup_row(mut v, b, issues, row, width - 2.0 * gutter) }
+    }
+}
+
+priv fn or(value: str, fallback: str) -> str { if value.is_empty() { fallback.clone() } else { value.clone() } }
+
+/// What a closed row says: the choice, then its details.
+pub fn summary(row: Row, b: Bonfire) -> (str, str) {
+    let s = b.settings
+    match row {
+        .Game => (or(core.settings.file_name(s.game_dir), "Not chosen"), "")
+        .Runtime => {
+            let name = b.runtime_name()
+            if name.is_empty() { ("Not chosen", "") }
+            else if s.runtime == .Wine { (name, "") }
+            else { (name, if s.steam_integration { "Steam integration on" } else { "Steam integration off" }) }
+        }
+        .ModEngine => {
+            let missing = !b.validation.dinput8_present && b.validation.game_dir_exists
+            (if !s.use_mod_engine { "Off" } else if missing { "On, but not installed" } else { "On" }, "")
+        }
+        .Display => {
+            if !s.use_gamescope { return ("The game's own window", "") }
+            let details: Vec<str> = []
+            if s.gamescope_output_width > 0 && s.gamescope_output_height > 0 { details.push("${s.gamescope_output_width}×${s.gamescope_output_height}") }
+            details.push(match s.gamescope_screen { .Windowed => "windowed", .Borderless => "borderless", .Fullscreen => "fullscreen" })
+            if s.gamescope_fps > 0 { details.push("${s.gamescope_fps} fps cap") }
+            ("Gamescope", std.text.join(details, ", "))
+        }
+        .Command => {
+            let target = if s.launch_target == .Game { or(core.settings.file_name(s.game_exe), core.settings.DEFAULT_GAME_EXE) }
+                else { or(core.settings.file_name(s.bootstrap_exe), "Custom loader") }
+            (target, s.args.clone())
+        }
+    }
+}
+
+priv fn setup_row(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, row: Row, width: f32) {
+    let open = b.is_open(row)
+    let (value, details) = summary(row, b)
+    let card = v.style(if open { ui.Style { radius: 5.0, bg: .Some(STONE_1) } } else { ui.Style {} })
+    // An open row's header is part of its card, so only its button lights up.
+    let head = v.style(ui.Style {
+        radius: 5.0, pad: ui.Insets.xy(HANG, 11.0)
+        hover_bg: .Some(if open { STONE_1 } else { STONE_3 }), pressed_bg: .Some(STONE_1)
+    })
+    v.col(row.name(), ui.Box { style: card }) { mut v =>
+        v.row("head", ui.Box { gap: 12.0, style: head }) { mut v =>
+            v.on_click(.ToggleRow(row))
+            v.describe(if open { ui.EXPANDED } else { 0 }, value)
+            // Three points down, the words line up with those on the button.
+            let name = v.style(ui.Style { font: ui.Font.sized(16.0, REGULAR), color: .Some(MOSS), pad: ui.Insets { top: 4.0 } })
+            v.text_box("name", row.name(), .Fixed(88.0), .Hug, name)
+            v.col("answer", ui.Box { pad: ui.Insets { top: 4.0, bottom: 4.0 } }) { mut v =>
+                paragraph(mut v, "value", value, 16.0, MEDIUM, INK)
+                if !details.is_empty() { help(mut v, "details", details) }
+                // Once the row is open, its problems sit under the controls instead.
+                for i in 0..issues.len() { if !open && issues[i].row() == .Some(row) { issue_line(mut v, i, issues[i]) } }
+            }
+            chip(mut v, if open { "Close" } else { "Change" })
+        }
+        if !open { return }
+        v.col("fields", ui.Box { gap: 24.0, pad: ui.Insets { left: HANG - INSET.left, right: HANG - INSET.right, top: 12.0, bottom: 24.0 } }) { mut v =>
+            match row {
+                .Game => game(mut v, b, issues)
+                .Runtime => runtime(mut v, b, issues)
+                .ModEngine => mod_engine(mut v, b, issues)
+                .Display => display(mut v, b, issues)
+                .Command => command(mut v, b, issues, width)
+            }
+        }
+    }
+}
+
+priv fn game(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>) {
+    text_field(mut v, b, issues, .GameDir, "Game folder", "~/.local/share/Steam/steamapps/common/DARK SOULS REMASTERED", if b.validation.game_exe_exists { "Game found." } else { "" })
+    text_field(mut v, b, issues, .GameExe, "Game executable", "DarkSoulsRemastered.exe", "Relative to the game folder, or an absolute path.")
+}
+
+/// The current install, and under it the list to choose another from. The list opens in place and
+/// scrolls, so any number of installs fits.
+priv fn runtime_select(mut v: ui.View<Msg>, b: Bonfire) {
+    let installs = b.installs()
+    let any = !installs.is_empty()
+    let current = installs.find_index({ r => r.path == b.settings.proton_path })
+    v.col("runtime", ui.Box { gap: 6.0, pad: INSET }) { mut v =>
+        label(mut v, "Detected installs")
+        let name = if current is .Some(i) { installs[i].name.clone() }
+            else if any { "Choose a detected install…" } else { "None found. Set the path below." }
+        let st = v.style(ui.Style {
+            radius: 5.0, pad: ui.Insets.xy(12.0, 0.0), border_w: 1.0, border: .Some(if any { EDGE } else { STONE_4 })
+            bg: .Some(if any { STONE_2 } else { ui.Color.clear() }), hover_bg: .Some(if any { STONE_3 } else { ui.Color.clear() })
+            hover_border: .Some(if any { MOSS } else { STONE_4 }), pressed_border: .Some(FLAME)
+        })
+        v.row("select", ui.Box { h: .Fixed(42.0), gap: 12.0, align: .Center, style: st }) { mut v =>
+            if any { v.on_click(.ToggleMenu) }
+            v.describe(if !any { ui.DISABLED } else if b.menu { ui.EXPANDED } else { 0 }, name)
+            paragraph(mut v, "name", name, 16.0, REGULAR, if current is .Some(_) { INK } else { MOSS })
+            if any {
+                v.canvas("arrow", ui.Size { w: 12.0, h: 8.0 }) { mut c, _t =>
+                    let pen = ui.canvas.StrokeStyle { ink: MOSS, width: 1.5 }
+                    let (edge, tip): (f32, f32) = if b.menu { (6.0, 1.5) } else { (1.5, 6.0) }
+                    c.line(pt(1.5, edge), pt(6.0, tip), pen)
+                    c.line(pt(6.0, tip), pt(10.5, edge), pen)
+                }
+            }
+        }
+        if !b.menu || !any { return }
+        let list = v.style(ui.Style { radius: 5.0, pad: ui.Insets.all(5.0), border_w: 1.0, border: .Some(EDGE), bg: .Some(STONE_3) })
+        v.key(.Escape, ui.Mods {}, .ToggleMenu)
+        // Six and a half rows: the cut-off one shows that there are more.
+        v.scroll("options", ui.Box { h: .Fixed(std.num.min(installs.len().to_f32() * 38.0 + 10.0, 257.0)), style: list }) { mut v =>
+            let last = installs.len() - 1
+            for i in 0..installs.len() {
+                let on = current == .Some(i)
+                let option = v.style(ui.Style {
+                    radius: 3.0, pad: ui.Insets.xy(12.0, 0.0), bg: .Some(if on { STONE_4 } else { ui.Color.clear() })
+                    hover_bg: .Some(STONE_4), pressed_bg: .Some(STONE_2), border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(FLAME)
+                })
+                v.row_ix(i, ui.Box { h: .Fixed(38.0), align: .Center, style: option }) { mut v =>
+                    v.on_click(.ChooseRuntime(installs[i].path.clone()))
+                    v.on_key(.Down, ui.Mods {}, .MenuTo(if i == last { i } else { i + 1 }))
+                    v.on_key(.Up, ui.Mods {}, .MenuTo(if i == 0 { 0 } else { i - 1 }))
+                    v.on_key(.Home, ui.Mods {}, .MenuTo(0))
+                    v.on_key(.End, ui.Mods {}, .MenuTo(last))
+                    v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, installs[i].name)
+                    paragraph(mut v, "name", installs[i].name, 16.0, if on { MEDIUM } else { REGULAR }, INK)
+                }
+            }
+        }
+    }
+}
+
+priv fn runtime(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>) {
+    let proton = b.settings.runtime == .Proton
+    segments(mut v, "runtime-kind", "Run the game with", ["Proton", "Wine"], if proton { 0 } else { 1 }) { i => .Runtime(if i == 0 { .Proton } else { .Wine }) }
+    runtime_select(mut v, b)
+    if !proton {
+        text_field(mut v, b, issues, .RuntimePath, "Wine binary", "/usr/bin/wine", "A wine binary on your system or from a Wine build.")
+        text_field(mut v, b, issues, .WinePrefix, "Wine prefix folder", "~/.local/share/bonfire/wineprefix", "Passed as WINEPREFIX. Wine creates it on first launch.")
+        return
+    }
+    text_field(mut v, b, issues, .RuntimePath, "Proton script or folder", "~/.local/share/Steam/compatibilitytools.d/GE-Proton9-20/proton", "The proton script inside a Proton install, or the install folder itself.")
+    text_field(mut v, b, issues, .CompatData, "Proton prefix folder", "~/.local/share/Steam/steamapps/compatdata/570940", "Passed as STEAM_COMPAT_DATA_PATH. Pick the 570940 folder, not its pfx child. Proton creates the prefix on first launch.")
+    switch(mut v, b, "steam-integration", "Steam integration", "Sets the Steamworks variables so saves, achievements and online play work. Steam must be running. Turn it off for copies without Steam; Proton still launches.", .SteamIntegration)
+    if !b.settings.steam_integration { return }
+    text_field(mut v, b, issues, .SteamRoot, "Steam folder", "~/.local/share/Steam", "")
+    text_field(mut v, b, issues, .SteamAppId, "Steam app ID", "570940", "")
+}
+
+priv fn mod_engine(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>) {
+    let installed = b.validation.dinput8_present
+    let on = b.settings.use_mod_engine
+    switch(mut v, b, "use-mod-engine", "Load Simplified ModEngine 2", "Adds the dinput8=n,b DLL override and rewrites modengine.toml before each launch.", .UseModEngine)
+    if !on { aside(mut v, "status", "Off. The game launches without mods.") }
+    else if installed { aside(mut v, "status", "dinput8.dll is in the game folder. Mod Engine is installed.") }
+    else if !b.validation.game_dir_exists { aside(mut v, "status", "Choose the game folder to check for Mod Engine.") }
+
+    v.col("get", ui.Box { gap: 8.0 }) { mut v =>
+        v.col("steps", ui.Box { gap: 8.0, pad: INSET }) { mut v =>
+            heading(mut v, "title", "Install or update", 16.0)
+            for i in 0..issues.len() { if issues[i].is_for(.InstallEngine) { issue_line(mut v, i, issues[i]) } }
+            help(mut v, "first", "First download Simplified ModEngine 2 from Nexus Mods.")
+            button(mut v, "nexus", "Open the Nexus page", .Small, true, .OpenNexus)
+            help(mut v, "then", "Then choose the ZIP. Bonfire extracts it into the game folder and leaves mods/ and your config alone.")
+        }
+        switch(mut v, b, "overwrite-engine", "Replace existing engine files (for updates)", "", .OverwriteEngine)
+        v.col("install", ui.Box { gap: 8.0, pad: INSET }) { mut v =>
+            button(mut v, "install-engine", if installed { "Choose ZIP and reinstall…" } else { "Choose ZIP and install…" }, if installed { .Plain } else { .Primary }, b.has_game() && !b.busy, .Browse(.Engine))
+            report(mut v, b, .Engine)
+        }
+    }
+    text_field(mut v, b, issues, .EngineConfig, "Config file", "modengine.toml", "Relative to the game folder. Bonfire owns this file and rewrites it from the Mods list.")
+}
+
+/// One number, in a box of its own so `control_id` finds it.
+priv fn number(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, field: Field, placeholder: str) {
+    v.col(field.key(), ui.Box { w: .Fixed(96.0) }) { mut v => input(mut v, b, issues, field, placeholder, .Fill) }
+}
+
+/// A width and a height side by side. They share one problem, written under both.
+priv fn size(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, title: str, w: Field, h: Field) {
+    v.col("${w.key()}-box", ui.Box { gap: 6.0, pad: INSET }) { mut v =>
+        label(mut v, title)
+        v.row("pair", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            number(mut v, b, issues, w, "Width")
+            let times = ink(mut v, 16.0, REGULAR, MOSS)
+            v.text("times", "×", times)
+            number(mut v, b, issues, h, "Height")
+        }
+        notes(mut v, issues, w, "")
+    }
+}
+
+priv fn display(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>) {
+    switch(mut v, b, "use-gamescope", "Run inside gamescope", "Wraps Proton or Wine in Valve's compositor for scaling, frame limiting and mouse capture.", .UseGamescope)
+    if !b.settings.use_gamescope { return }
+    text_field(mut v, b, issues, .GamescopePath, "Gamescope binary", "gamescope", if b.validation.gamescope_available { "Gamescope found." } else { "" })
+    size(mut v, b, issues, "Output size", .OutputWidth, .OutputHeight)
+    size(mut v, b, issues, "Game size", .GameWidth, .GameHeight)
+    aside(mut v, "sizes", "Leave a size empty for gamescope's default. Set both width and height, or neither.")
+    v.col("frame-cap-box", ui.Box { gap: 6.0, pad: INSET }) { mut v =>
+        label(mut v, "Frame cap")
+        number(mut v, b, issues, .FrameCap, "Off")
+        notes(mut v, issues, .FrameCap, "")
+    }
+    let screen: u64 = match b.settings.gamescope_screen { .Windowed => 0, .Borderless => 1, .Fullscreen => 2 }
+    segments(mut v, "gamescope-window", "Window", ["Windowed", "Borderless", "Fullscreen"], screen) { i => .Screen(if i == 0 { .Windowed } else if i == 1 { .Borderless } else { .Fullscreen }) }
+    v.col("grabs", ui.Box {}) { mut v =>
+        switch(mut v, b, "grab-mouse", "Keep the mouse inside the game", "", .GrabMouse)
+        switch(mut v, b, "grab-keyboard", "Grab the keyboard", "", .GrabKeyboard)
+    }
+    text_field(mut v, b, issues, .GamescopeArgs, "Extra gamescope arguments", "--adaptive-sync --scaler fit", "Added after the options above.")
+}
+
+/// A title with its Copy button, and the text it copies.
+priv fn code(mut v: ui.View<Msg>, key: str, title: str, text: str, can_copy: bool, move copy: Msg) {
+    v.col(key, ui.Box { gap: 6.0, pad: INSET }) { mut v =>
+        v.row("top", ui.Box { align: .Center }) { mut v =>
+            heading(mut v, "title", title, 16.0)
+            v.space()
+            button(mut v, "copy", "Copy", .Small, can_copy, move copy)
+        }
+        let st = v.style(ui.Style { radius: 5.0, bg: .Some(STONE_2), pad: ui.Insets.all(12.0) })
+        v.col("code", ui.Box { style: st }) { mut v => paragraph(mut v, "text", text, 13.0, ui.FACE_MONO, INK) }
+    }
+}
+
+priv fn command(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, width: f32) {
+    let loader = b.settings.launch_target == .Bootstrap
+    segments(mut v, "launch-target", "Launch", ["Game executable", "Custom loader"], if loader { 1 } else { 0 }) { i => .Target(if i == 0 { .Game } else { .Bootstrap }) }
+    if loader {
+        text_field(mut v, b, issues, .LoaderExe, "Loader executable", "modengine2_launcher.exe", "For Mod Engine forks that ship their own launcher. It runs from its own folder.")
+    }
+    text_field(mut v, b, issues, .Args, "Arguments", "None", "Passed to the executable as-is, with shell-style quoting. No %command%.")
+    text_field(mut v, b, issues, .DllOverrides, "DLL overrides", "winmm=n,b", "Semicolon separated, passed as WINEDLLOVERRIDES. In effect: ${or(b.validation.overrides, "none")}")
+    let has_command = !b.validation.command.is_empty()
+    code(mut v, "launch-command", "Launch command", if has_command { b.validation.command } else { "Fix the problems above to see the command." }, has_command, .CopyCommand)
+    code(mut v, "steam-options", "Steam launch options", b.steam_options(), true, .CopySteam)
+    aside(mut v, "steam-help", "To launch from Steam instead, paste this into the game's Properties, Launch Options. Bonfire never edits Steam.")
+    v.col("copied", ui.Box { pad: INSET }) { mut v => report(mut v, b, .Command) }
+    let names = ["Open logs folder", "Open game folder"]
+    let widths = [button_width(mut v, n, .Plain) for n in names]
+    let stacked = flow(widths, 12.0, width).len() > 1
+    v.col("folders", ui.Box { gap: 12.0, pad: INSET }) { mut v =>
+        v.row("line", ui.Box { gap: 12.0 }) { mut v =>
+            button(mut v, "open-logs", names[0], .Plain, true, .OpenLogs)
+            if !stacked { button(mut v, "open-game", names[1], .Plain, b.validation.game_dir_exists, .OpenGame) }
+        }
+        if stacked { button(mut v, "open-game", names[1], .Plain, b.validation.game_dir_exists, .OpenGame) }
+    }
+    aside(mut v, "backup", "Back up your saves before switching mods, and play offline while modded.")
+}

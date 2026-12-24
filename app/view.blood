@@ -1,0 +1,230 @@
+/// The window. Follows DESIGN.md: state and Launch on top, mods left, setup right.
+namespace bonfire
+
+/// Below this width the two panes stack.
+const STACKS_BELOW: f32 = 860.0
+/// Content is this far from a pane's edge; hover fills reach up to 16 points past it.
+const HANG: f32 = 16.0
+
+// The path of every control the keyboard is sent to. It is the same stacked or not.
+
+pub fn setup_id() -> ui.Id { ui.key("page").child("body").child("setup") }
+fn fields_id(row: Row) -> ui.Id { setup_id().child("rows").child(row.name()).child("fields") }
+pub fn select_id() -> ui.Id { fields_id(.Runtime).child("runtime").child("select") }
+pub fn options_id() -> ui.Id { fields_id(.Runtime).child("runtime").child("options") }
+pub fn option_id(index: u64) -> ui.Id { options_id().index(index) }
+
+pub fn control_id(fix: Fix) -> ui.Id {
+    match fix {
+        .Field(field) => {
+            let fields = fields_id(fix.row())
+            let parent = match field {
+                .OutputWidth | .OutputHeight => fields.child("output-width-box").child("pair")
+                .GameWidth | .GameHeight => fields.child("game-width-box").child("pair")
+                .FrameCap => fields.child("frame-cap-box")
+                _ => fields
+            }
+            parent.child(field.key()).child("input")
+        }
+        .InstallEngine => fields_id(.ModEngine).child("get").child("install").child(fix.key())
+    }
+}
+
+pub fn draw(b: Bonfire, mut v: ui.View<Msg>) {
+    let width = v.width()
+    let issues = b.issues()
+    let page = v.style(ui.Style { bg: .Some(STONE_1) })
+    let setup_bg = v.style(ui.Style { bg: .Some(STONE_2) })
+    v.col("page", ui.Box { h: .Fill, style: page }) { mut v =>
+        v.key(.Enter, ui.Mods { cmd: true }, .Launch)
+        if width < STACKS_BELOW {
+            launch(mut v, b, 26.0, 20.0, .Fill, .Fixed(62.0))
+            v.scroll("body", ui.Box { h: .Fill }) { mut v =>
+                status(mut v, b, issues, 20.0, width)
+                v.col("mods", ui.Box {}) { mut v => mods(mut v, b, 20.0, width) }
+                v.col("setup", ui.Box { style: setup_bg }) { mut v => setup(mut v, b, issues, 20.0, width) }
+            }
+            return
+        }
+        let right = std.num.clamp(width * 0.44, 430.0, 680.0)
+        let left = width - right
+        v.row("top", ui.Box { min_h: 158.0 }) { mut v =>
+            v.col("left", ui.Box { min_h: 158.0, justify: .Center }) { mut v => status(mut v, b, issues, 32.0, left) }
+            launch(mut v, b, 34.0, 32.0, .Fixed(right), .Fill)
+        }
+        v.row("body", ui.Box { h: .Fill }) { mut v =>
+            v.col("left", ui.Box { h: .Fill }) { mut v =>
+                let line = v.style(ui.Style { bg: .Some(STONE_3) })
+                v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
+                v.scroll("mods", ui.Box { h: .Fill }) { mut v => mods(mut v, b, 32.0, left) }
+            }
+            v.scroll("setup", ui.Box { w: .Fixed(right), h: .Fill, style: setup_bg }) { mut v => setup(mut v, b, issues, 32.0, right) }
+        }
+    }
+}
+
+// State and Launch
+
+pub fn ready_sentence(b: Bonfire) -> str {
+    if !b.settings.use_mod_engine { return "Ready to launch without mods." }
+    if !b.validation.dinput8_present { return "Ready to launch, but mods won't load until Mod Engine is installed." }
+    let on: u64 = 0
+    for m in b.mods { if m.enabled { on += 1 } }
+    let dlls = b.dlls.active.len()
+    if on == 0 && dlls == 0 { "Ready to launch. No mods are turned on." }
+    else if dlls == 0 { "Ready to launch with ${plural(on, "mod")}." }
+    else if on == 0 { "Ready to launch with ${plural(dlls, "DLL")}." }
+    else { "Ready to launch with ${plural(on, "mod")} and ${plural(dlls, "DLL")}." }
+}
+
+/// The controls the header sends you to: every blocking problem's, or Mod Engine's when mods
+/// would silently not load.
+pub fn fixes(b: Bonfire, issues: Vec<Issue>) -> Vec<(Fix, str)> {
+    let out: Vec<(Fix, str)> = []
+    if b.running is .Some(_) { return out }
+    let blocked = issues.any({ i => i.blocking })
+    for i in issues {
+        if !i.blocking && (blocked || !i.is_for(.InstallEngine)) { continue }
+        if i.fix is .Some(fix) && !out.any({ f => f.0 == fix.0 }) { out.push((fix.0, fix.1.clone())) }
+    }
+    out
+}
+
+/// The title and the sentence of the header.
+pub fn state_words(b: Bonfire, issues: Vec<Issue>) -> (str, str) {
+    if b.running is .Some(game) { return ("The game is running", "Process ${game.pid}.") }
+    let blocking: u64 = 0
+    let stuck = ""
+    for i in issues {
+        if !i.blocking { continue }
+        blocking += 1
+        // A problem no control fixes has no row either, so its text goes here.
+        if i.fix is .None { stuck.push(" ${i.text}") }
+    }
+    if blocking == 0 { return ("Bonfire lit", ready_sentence(b)) }
+    let count = if blocking == 1 { "One thing" } else { plural(blocking, "thing") }
+    ("Bonfire not lit", "$count to fix before you can launch.$stuck")
+}
+
+priv fn status(mut v: ui.View<Msg>, b: Bonfire, issues: Vec<Issue>, gutter: f32, width: f32) {
+    let (title, note) = state_words(b, issues)
+    let lit = b.running is .Some(_) || !issues.any({ i => i.blocking })
+    v.row("status", ui.Box { gap: 24.0, align: .Center, pad: ui.Insets.xy(gutter, 24.0) }) { mut v =>
+        v.image("flame", ui.Size { w: 38.0, h: 85.0 }, if lit { b.lit } else { b.unlit })
+        v.col("words", ui.Box {}) { mut v =>
+            heading(mut v, "title", title, 30.0)
+            paragraph(mut v, "note", note, 16.0, REGULAR, MOSS)
+            if b.last_exit is .Some(exit) {
+                let (words, color) = match exit.code {
+                    .None => ("The last run ended without an exit code.", MOSS)
+                    .Some(code) => ("The last run exited with code $code.", if code == 0 { MOSS } else { ERROR })
+                }
+                paragraph(mut v, "last-run", words, 16.0, REGULAR, color)
+            }
+            if b.error is .Some(error) { paragraph(mut v, "error", error, 16.0, REGULAR, ERROR) }
+            let actions = fixes(b, issues)
+            let has_log = b.running is .Some(_) || b.last_exit is .Some(_)
+            let widths = [button_width(mut v, a.1, .Plain) for a in actions]
+            if has_log { widths.push(button_width(mut v, "Open log", .Small)) }
+            if widths.is_empty() { return }
+            v.col("actions", ui.Box { gap: 8.0, pad: ui.Insets { top: 12.0 } }) { mut v =>
+                let lines = flow(widths, 12.0, width - 2.0 * gutter - 62.0)
+                for n in 0..lines.len() {
+                    v.row("line-$n", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+                        for i in lines[n] {
+                            if i < actions.len() { button(mut v, "fix-${actions[i].0.key()}", actions[i].1, .Plain, true, .GoTo(actions[i].0)) }
+                            else { button(mut v, "open-log", "Open log", .Small, true, .OpenLog) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn launch(mut v: ui.View<Msg>, b: Bonfire, size: f32, gutter: f32, w: ui.Sizing, h: ui.Sizing) {
+    let ready = b.can_launch()
+    let color = if ready { FLAME_INK } else { MOSS }
+    let slab = v.style(ui.Style {
+        bg: .Some(if ready { FLAME } else { STONE_3 })
+        hover_bg: .Some(if ready { FLAME_HOVER } else { STONE_3 }), pressed_bg: .Some(if ready { FLAME_PRESS } else { STONE_3 })
+        // The slab reaches the window's edges, so its focus shows inside it.
+        border_w: 3.0, border: .Some(ui.Color.clear()), pressed_border: .Some(color)
+    })
+    v.row("launch", ui.Box { w, h, style: slab, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(gutter, 0.0) }) { mut v =>
+        if ready { v.on_click(.Launch) } else { v.describe(ui.DISABLED, "") }
+        heading_in(mut v, if b.running is .Some(_) { "Running" } else { "Launch" }, size, color)
+        if ready {
+            let hint = ink(mut v, 14.0, MEDIUM, color)
+            v.text("hint", "Ctrl+Enter", hint)
+        }
+    }
+}
+
+priv fn heading_in(mut v: ui.View<Msg>, text: str, size: f32, color: ui.Color) {
+    let st = ink(mut v, size, SEMIBOLD, color)
+    v.text("name", text, st)
+}
+
+// Mods
+
+priv fn mods(mut v: ui.View<Msg>, b: Bonfire, gutter: f32, width: f32) {
+    let usable = b.has_game() && !b.busy
+    let on: u64 = 0
+    for m in b.mods { if m.enabled { on += 1 } }
+    let count = if b.mods.is_empty() { "" } else { "$on of ${b.mods.len()} on" }
+    let inner = ui.Insets.xy(HANG, 0.0)
+    v.col("pane", ui.Box { pad: ui.Insets { left: gutter - HANG, right: gutter - HANG, top: 24.0, bottom: 32.0 } }) { mut v =>
+        // The buttons go under the title when they don't fit next to it.
+        let tight = width < 540.0
+        v.col("head", ui.Box { gap: 8.0, pad: ui.Insets { left: HANG, right: HANG, bottom: 16.0 } }) { mut v =>
+            v.row("title", ui.Box { gap: 12.0, align: .Center, min_h: 38.0 }) { mut v =>
+                heading(mut v, "name", "Mods", 21.0)
+                let small = ink(mut v, 14.0, REGULAR, MOSS)
+                v.text("count", count, small)
+                v.space()
+                if !tight { mod_buttons(mut v, b, usable) }
+            }
+            if tight { v.row("buttons", ui.Box { gap: 8.0, align: .Center }) { mut v => mod_buttons(mut v, b, usable) } }
+        }
+        if !b.has_game() {
+            v.col("empty", ui.Box { pad: inner }) { mut v => help(mut v, "text", "Your mods show up here once Bonfire knows where the game is.") }
+            return
+        }
+        let dlls = [(d.name.clone(), d.path.clone(), true) for d in b.dlls.active]
+        for d in b.dlls.inactive { dlls.push((d.name.clone(), d.path.clone(), false)) }
+        dlls.sort_by { x, y => std.text.lower(x.0).cmp(std.text.lower(y.0)) }
+
+        v.col("about", ui.Box { gap: 12.0, pad: inner }) { mut v =>
+            if !b.settings.use_mod_engine && !(b.mods.is_empty() && dlls.is_empty()) {
+                v.col("engine-off", ui.Box { gap: 8.0 }) { mut v =>
+                    paragraph(mut v, "text", "Mod Engine is off, so none of these will load.", 16.0, REGULAR, INK)
+                    button(mut v, "turn-on-engine", "Turn on Mod Engine", .Small, true, .Flip(.UseModEngine))
+                }
+            }
+            report(mut v, b, .Mods)
+            if b.mods.is_empty() {
+                help(mut v, "none", "No mod folders yet. Install a mod ZIP downloaded from Nexus, or put a folder in mods/ and refresh.")
+            }
+        }
+        v.col("folders", ui.Box { pad: ui.Insets.xy(HANG - 12.0, 0.0) }) { mut v =>
+            for m in b.mods { check_row(mut v, m.path, m.name, 17.0, m.enabled, "", .ToggleMod(m.path.clone())) }
+        }
+        v.col("dll-head", ui.Box { pad: ui.Insets { left: HANG, right: HANG, top: 32.0, bottom: 8.0 } }) { mut v =>
+            heading(mut v, "name", "DLL mods", 17.0)
+            help(mut v, "text", if dlls.is_empty() { "No DLL mods. ZIPs that contain only DLLs are installed here." } else { "Turning one off moves it to InactiveDLLs/." })
+        }
+        v.col("dlls", ui.Box { pad: ui.Insets.xy(HANG - 12.0, 0.0) }) { mut v =>
+            for d in dlls {
+                let place = if d.2 { "dllMods/" } else { "InactiveDLLs/" }
+                check_row(mut v, "$place${d.0}", d.0, 17.0, d.2, place, .ToggleDll { path: d.1.clone(), active: !d.2 })
+            }
+        }
+    }
+}
+
+priv fn mod_buttons(mut v: ui.View<Msg>, b: Bonfire, usable: bool) {
+    button(mut v, "refresh", "Refresh", .Small, usable, .Refresh)
+    button(mut v, "open-mods", "Open folder", .Small, b.validation.game_dir_exists, .OpenMods)
+    button(mut v, "install-mod", "Install ZIP…", .Plain, usable, .Browse(.Mod))
+}

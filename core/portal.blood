@@ -1,0 +1,438 @@
+/// Asking for a file through the desktop's own dialog: the XDG portal over D-Bus, which every
+/// desktop has, or zenity or kdialog when there is no portal.
+namespace core.portal
+
+pub struct Request {
+    pub title: str
+    pub folder: bool = false
+    /// Where the dialog starts; empty for wherever it likes.
+    pub start: str = ""
+    /// What the file filter is called, and its patterns, such as `*.zip`. Empty for any file.
+    pub filter: str = ""
+    pub patterns: Vec<str> = []
+}
+
+/// How long to wait before looking again whether there is an answer, or whether Bonfire is closing.
+const PATIENCE_MS: i64 = 50
+
+/// A connection to the session bus. Opened apart from `pick`, which may run on another thread.
+pub linear struct Connection { priv fd: Option<std.os.Fd> }
+
+pub fn connect() -> Connection needs { std.sys.Env, std.sys.Unix } {
+    let address = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? "unix:path=${std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""}/bus"
+    let path = socket_path(address)
+    if path.is_empty() { return Connection { fd: .None } }
+    let fd = std.sys.Unix.connect(path) catch { _ => return Connection { fd: .None } }
+    Connection { fd: .Some(move fd) }
+}
+
+pub fn Connection.close(move c: Connection) needs { std.sys.Net } {
+    let Connection { fd } = move c
+    if move fd is .Some(open) { std.sys.Net.close_quiet(move open) }
+}
+
+/// The chosen path, or `.None` when the dialog was closed. `quit` ends the wait.
+pub fn pick(move c: Connection, r: Request, quit: std.sync.Atomic<bool>) -> Option<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } fails { core.settings.Problem }
+{
+    let Connection { fd } = move c
+    let asked: Result<Option<str>, NoPortal> = match move fd {
+        .Some(open) => {
+            let answer = try ask_portal(open, r, quit)
+            std.sys.Net.close_quiet(move open)
+            answer
+        }
+        .None => .Err(NoPortal { why: "The session bus is not reachable" })
+    }
+    match asked {
+        .Ok(answer) => answer.clone()
+        .Err(NoPortal { why }) => {
+            if core.settings.which("zenity") is .Some(tool) { return ask_tool(tool, zenity_arguments(r), quit)? }
+            if core.settings.which("kdialog") is .Some(tool) { return ask_tool(tool, kdialog_arguments(r), quit)? }
+            fail core.settings.Problem { text: "$why. Install xdg-desktop-portal, zenity or kdialog." }
+        }
+    }
+}
+
+// Command-line dialogs
+
+fn zenity_arguments(r: Request) -> Vec<str> {
+    let all: Vec<str> = ["--file-selection", "--title=${r.title}"]
+    if r.folder { all.push("--directory") }
+    if !r.start.is_empty() { all.push("--filename=${r.start}/") }
+    if !r.patterns.is_empty() { all.push("--file-filter=${r.filter} | ${std.text.join(r.patterns, " ")}") }
+    all
+}
+
+fn kdialog_arguments(r: Request) -> Vec<str> {
+    let start = if r.start.is_empty() { "." } else { r.start.clone() }
+    let args: Vec<str> = ["--title", r.title.clone(), if r.folder { "--getexistingdirectory" } else { "--getopenfilename" }, start]
+    if !r.folder && !r.patterns.is_empty() { args.push("${r.filter} (${std.text.join(r.patterns, " ")})") }
+    args
+}
+
+priv fn ask_tool(tool: str, args: Vec<str>, quit: std.sync.Atomic<bool>) -> Option<str>
+    needs { std.sys.Env, std.sys.Process } fails { core.settings.Problem }
+{
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(core.host.command(tool, args), options) catch { e => fail core.settings.problem("Could not start $tool", e) }
+    loop {
+        let exit = child.wait_within(PATIENCE_MS.to_u64() * 1_000_000) catch { _ => .Some(std.sys.Exit.Unknown) }
+        if exit is .Some(_) { break }
+        if quit.load(.Relaxed) {
+            std.sys.IoChild.abort(move child)
+            return .None
+        }
+    }
+    let out = std.sys.IoChild.close(move child) catch { e => fail core.settings.problem("$tool failed", e) }
+    let text = out.stdout.clone()
+    while text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+    if out.status is .Code { code } && code == 0 && !text.is_empty() { .Some(text) } else { .None }
+}
+
+// The portal
+
+@derive(Eq, Show)
+struct NoPortal { why: str }
+
+priv fn lost() -> NoPortal { NoPortal { why: "The desktop's file dialog did not answer" } }
+
+priv fn ask_portal(fd: std.os.Fd, r: Request, quit: std.sync.Atomic<bool>) -> Option<str>
+    needs { std.sys.Net, std.sys.Clock } fails { NoPortal }
+{
+    std.sys.Net.set_nonblocking(fd, true) catch { _ => fail lost() }
+    let bus = Bus {}
+
+    // No name given: the bus takes the user from the socket itself.
+    say(fd, "\0AUTH EXTERNAL\r\n")?
+    let _ = line(fd, mut bus, quit)?
+    say(fd, "DATA\r\n")?
+    if !line(fd, mut bus, quit)?.starts_with("OK") { fail NoPortal { why: "The session bus refused the connection" } }
+    say(fd, "BEGIN\r\n")?
+
+    let token = "bonfire${std.time.wall_ns()}"
+    let name = "org.freedesktop.DBus"
+    say(fd, call(1, "/org/freedesktop/DBus", name, name, "Hello", "", Wire {}))?
+    let rule = Wire {}
+    rule.text("type='signal',interface='org.freedesktop.portal.Request',member='Response'")
+    say(fd, call(2, "/org/freedesktop/DBus", name, name, "AddMatch", "s", rule))?
+    say(fd, call(3, "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Desktop",
+        "org.freedesktop.portal.FileChooser", "OpenFile", "ssa{sv}", open_file(r, token)))?
+
+    loop {
+        let m = next_message(fd, mut bus, quit)?
+        if m.kind == 3 && (m.reply_to == 1 || m.reply_to == 3) { fail NoPortal { why: "This desktop has no file dialog service" } }
+        if m.kind != 4 || m.member != "Response" || !m.path.ends_with("/$token") { continue }
+        break chosen(m.body) catch { Damaged {} => fail lost() }
+    }
+}
+
+/// The path of the first Unix socket in a D-Bus address list; empty when there is none.
+fn socket_path(address: str) -> str {
+    for one in address.split(";") {
+        if !one.starts_with("unix:") { continue }
+        let rest: str = one[5..].clone()
+        for part in rest.split(",") { if part.starts_with("path=") { return percent_decoded(part[5..].clone()) } }
+    }
+    ""
+}
+
+/// Text with every `%2F` turned back into its byte.
+fn percent_decoded(text: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if c == '%' && i + 2 < text.len() && hex_value(text.byte(i + 1)) is .Some(hi) && hex_value(text.byte(i + 2)) is .Some(lo) {
+            out.push(hi * 16 + lo)
+            i += 3
+        } else {
+            out.push(c)
+            i += 1
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+priv fn hex_value(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { .Some(c - '0') }
+    else if c >= 'a' && c <= 'f' { .Some(c - 'a' + 10) }
+    else if c >= 'A' && c <= 'F' { .Some(c - 'A' + 10) }
+    else { .None }
+}
+
+// Talking to the bus
+
+/// Bytes read and not used yet.
+struct Bus { got: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+priv fn say(fd: std.os.Fd, bytes: [u8]) -> () needs { std.sys.Net } fails { NoPortal } {
+    std.sys.Net.send(fd, bytes) catch { _ => fail lost() }
+}
+
+/// Read more, waiting as long as it takes: people take their time choosing a file.
+priv fn more(fd: std.os.Fd, mut bus: Bus, quit: std.sync.Atomic<bool>) -> () needs { std.sys.Clock, std.sys.Net } fails { NoPortal } {
+    while !quit.load(.Relaxed) {
+        let n = std.sys.Net.recv(fd, mut bus.got) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => { std.time.sleep(std.time.millis(PATIENCE_MS)); continue }
+            _ => fail lost()
+        }
+        if n == 0 { fail lost() }
+        return
+    }
+    fail lost()
+}
+
+priv fn take(mut bus: Bus, len: u64) -> Vec<u8> {
+    let out = bus.got.view_of()[0..len].to_vec()
+    let rest = bus.got.view_of()[len..].to_vec()
+    bus.got = std.bytes.Bytes.from_vec(move rest)
+    out
+}
+
+priv fn line(fd: std.os.Fd, mut bus: Bus, quit: std.sync.Atomic<bool>) -> str needs { std.sys.Clock, std.sys.Net } fails { NoPortal } {
+    loop {
+        let bytes = bus.got.view_of()
+        let end = loop (i: u64 = 0) {
+            if i >= bytes.len() { break Option<u64>.None }
+            if bytes[i] == '\n' { break Option.Some(i + 1) }
+            continue(i + 1)
+        }
+        if end is .Some(n) { return std.text.from_utf8_lossy(take(mut bus, n)) }
+        if bytes.len() > 4096 { fail lost() }
+        more(fd, mut bus, quit)?
+    }
+}
+
+/// The parts of a message that matter here.
+struct Incoming { kind: u8, reply_to: u32 = 0, path: str = "", member: str = "", body: Vec<u8> = [] }
+
+const MAX_MESSAGE: u64 = 1_048_576
+
+priv fn next_message(fd: std.os.Fd, mut bus: Bus, quit: std.sync.Atomic<bool>) -> Incoming needs { std.sys.Clock, std.sys.Net } fails { NoPortal } {
+    while bus.got.len() < 16 { more(fd, mut bus, quit)? }
+    let head = bus.got.view_of()[0..16].to_vec()
+    // This client only speaks little-endian, as every bus on a PC does.
+    if head[0] != 'l' { fail lost() }
+    let body_len = std.bytes.load_u32_le(head, 4).to_u64()
+    let fields_len = std.bytes.load_u32_le(head, 12).to_u64()
+    let body_at = (16 + fields_len + 7) / 8 * 8
+    if body_len > MAX_MESSAGE || fields_len > MAX_MESSAGE { fail lost() }
+    while bus.got.len() < body_at + body_len { more(fd, mut bus, quit)? }
+    let whole = take(mut bus, body_at + body_len)
+    parse(whole, 16 + fields_len, body_at) catch { Damaged {} => fail lost() }
+}
+
+fn parse(whole: Vec<u8>, fields_end: u64, body_at: u64) -> Incoming fails { Damaged } {
+    let m = Incoming { kind: whole[1], body: whole.view_of()[body_at..].to_vec() }
+    let c = Reader { bytes: whole.clone(), at: 16 }
+    while c.at < fields_end {
+        c.align(8)
+        let code = c.byte()?
+        let sig = c.signature()?
+        if code == 5 && sig == "u" { m.reply_to = c.number()? }
+        else if code == 1 && sig == "o" { m.path = c.text()? }
+        else if code == 3 && sig == "s" { m.member = c.text()? }
+        else { c.skip(sig, 0)? }
+    }
+    m
+}
+
+// Writing D-Bus values: each one starts at a multiple of its size.
+
+struct Wire { out: std.bytes.Bytes = std.bytes.Bytes.new() }
+
+fn Wire.align(mut w: Wire, n: u64) { while w.out.len() % n != 0 { w.out.push_byte(0) } }
+fn Wire.number(mut w: Wire, n: u32) { w.align(4); w.out.push_u32_le(n) }
+fn Wire.text(mut w: Wire, text: str) { w.number(text.len().to_u32()); w.out.push_str(text); w.out.push_byte(0) }
+fn Wire.signature(mut w: Wire, sig: str) { w.out.push_byte(sig.len().to_u8()); w.out.push_str(sig); w.out.push_byte(0) }
+
+/// Start an array, and return what `close` needs to fill in its length.
+fn Wire.open(mut w: Wire, align: u64) -> (u64, u64) {
+    w.number(0)
+    let at = w.out.len() - 4
+    w.align(align)
+    (at, w.out.len())
+}
+
+fn Wire.close(mut w: Wire, open: (u64, u64)) {
+    let len = (w.out.len() - open.1).to_u32()
+    let place = w.out.slice_mut(open.0, open.0 + 4)
+    std.bytes.store_u32_le_slice(mut place, 0, len)
+}
+
+fn call(serial: u32, path: str, to: str, interface: str, member: str, sig: str, body: Wire) -> Vec<u8> {
+    let w = Wire {}
+    // Little-endian, a method call, no flags, protocol version 1.
+    w.out.push_bytes([108, 1, 0, 1])
+    w.number(body.out.len().to_u32())
+    w.number(serial)
+    let fields = w.open(8)
+    let named: [(u8, str, str); 4] = [(1, "o", path.clone()), (2, "s", interface.clone()), (3, "s", member.clone()), (6, "s", to.clone())]
+    for f in named {
+        w.align(8)
+        w.out.push_byte(f.0)
+        w.signature(f.1)
+        w.text(f.2)
+    }
+    if !sig.is_empty() {
+        w.align(8)
+        w.out.push_byte(8)
+        w.signature("g")
+        w.signature(sig)
+    }
+    w.close(fields)
+    w.align(8)
+    w.out.push_bytes(body.out.view_of())
+    std.bytes.Bytes.into_vec(move w.out)
+}
+
+fn open_file(r: Request, token: str) -> Wire {
+    let w = Wire {}
+    w.text("")
+    w.text(r.title)
+    let options = w.open(8)
+    w.align(8)
+    w.text("handle_token")
+    w.signature("s")
+    w.text(token)
+    if r.folder {
+        w.align(8)
+        w.text("directory")
+        w.signature("b")
+        w.number(1)
+    }
+    if !r.start.is_empty() {
+        w.align(8)
+        w.text("current_folder")
+        w.signature("ay")
+        let bytes = w.open(1)
+        w.out.push_str(r.start)
+        w.out.push_byte(0)
+        w.close(bytes)
+    }
+    if !r.patterns.is_empty() {
+        w.align(8)
+        w.text("filters")
+        w.signature("a(sa(us))")
+        let filters = w.open(8)
+        w.align(8)
+        w.text(r.filter)
+        let patterns = w.open(8)
+        for p in r.patterns {
+            w.align(8)
+            w.number(0)
+            w.text(p)
+        }
+        w.close(patterns)
+        w.close(filters)
+    }
+    w.close(options)
+    w
+}
+
+// Reading them back
+
+@derive(Copy, Eq, Show)
+struct Damaged {}
+
+struct Reader { bytes: Vec<u8>, at: u64 = 0 }
+
+fn Reader.align(mut c: Reader, n: u64) { c.at = (c.at + n - 1) / n * n }
+
+fn Reader.byte(mut c: Reader) -> u8 fails { Damaged } {
+    if c.at >= c.bytes.len() { fail Damaged {} }
+    c.at += 1
+    c.bytes[c.at - 1]
+}
+
+fn Reader.number(mut c: Reader) -> u32 fails { Damaged } {
+    c.align(4)
+    if c.at > c.bytes.len() || c.bytes.len() - c.at < 4 { fail Damaged {} }
+    c.at += 4
+    std.bytes.load_u32_le(c.bytes, c.at - 4)
+}
+
+/// `len` bytes of text and the zero after them.
+priv fn Reader.run(mut c: Reader, len: u64) -> str fails { Damaged } {
+    if c.at > c.bytes.len() || c.bytes.len() - c.at <= len { fail Damaged {} }
+    let from = c.at
+    c.at += len + 1
+    std.text.from_utf8_lossy(c.bytes.view_of()[from..from + len])
+}
+
+fn Reader.text(mut c: Reader) -> str fails { Damaged } { let n = c.number()?; c.run(n.to_u64())? }
+fn Reader.signature(mut c: Reader) -> str fails { Damaged } { let n = c.byte()?; c.run(n.to_u64())? }
+
+/// Step over one value of the type `sig` starts with.
+fn Reader.skip(mut c: Reader, sig: str, depth: u64) -> () fails { Damaged } {
+    if sig.is_empty() || depth > 32 { fail Damaged {} }
+    let kind = sig.byte(0)
+    if kind == 'y' { let _ = c.byte()? }
+    else if kind == 's' || kind == 'o' { let _ = c.text()? }
+    else if kind == 'g' { let _ = c.signature()? }
+    else if kind == 'v' { let inner = c.signature()?; c.skip(inner, depth + 1)? }
+    else if kind == 'b' || kind == 'u' || kind == 'i' || kind == 'h' { let _ = c.number()? }
+    else if kind == 'n' || kind == 'q' { c.align(2); c.at += 2 }
+    else if kind == 'x' || kind == 't' || kind == 'd' { c.align(8); c.at += 8 }
+    else if kind == 'a' {
+        let len = c.number()?.to_u64()
+        let item: str = sig[1..].clone()
+        c.align(alignment(item))
+        c.at += len
+    }
+    else if kind == '(' || kind == '{' {
+        c.align(8)
+        let rest: str = sig[1..].clone()
+        while !rest.is_empty() && rest.byte(0) != ')' && rest.byte(0) != '}' {
+            c.skip(rest, depth + 1)?
+            rest = rest[one_type(rest)..].clone()
+        }
+    }
+    else { fail Damaged {} }
+    if c.at > c.bytes.len() { fail Damaged {} }
+}
+
+priv fn alignment(sig: str) -> u64 {
+    if sig.is_empty() { return 1 }
+    let kind = sig.byte(0)
+    if kind == 'y' || kind == 'g' || kind == 'v' { 1 }
+    else if kind == 'n' || kind == 'q' { 2 }
+    else if kind == 'x' || kind == 't' || kind == 'd' || kind == '(' || kind == '{' { 8 }
+    else { 4 }
+}
+
+/// How many characters the first type of `sig` takes.
+priv fn one_type(sig: str) -> u64 {
+    let i: u64 = 0
+    while i < sig.len() && sig.byte(i) == 'a' { i += 1 }
+    let depth: u64 = 0
+    while i < sig.len() {
+        let c = sig.byte(i)
+        i += 1
+        if c == '(' || c == '{' { depth += 1 }
+        if (c == ')' || c == '}') && depth > 0 { depth -= 1 }
+        if depth == 0 { break }
+    }
+    i
+}
+
+/// The first path in a `Response`; `.None` when the dialog was cancelled.
+fn chosen(body: Vec<u8>) -> Option<str> fails { Damaged } {
+    let c = Reader { bytes: body.clone() }
+    if c.number()? != 0 { return .None }
+    let len = c.number()?.to_u64()
+    c.align(8)
+    let end = c.at + len
+    while c.at < end {
+        c.align(8)
+        let key = c.text()?
+        let sig = c.signature()?
+        if key != "uris" || sig != "as" { c.skip(sig, 0)?; continue }
+        if c.number()? == 0 { return .None }
+        let uri = c.text()?
+        if !uri.starts_with("file://") { fail Damaged {} }
+        return .Some(percent_decoded(uri[7..].clone()))
+    }
+    .None
+}

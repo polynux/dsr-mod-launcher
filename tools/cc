@@ -1,0 +1,11 @@
+#!/bin/sh
+# The C compiler for Blood's `ui` package. Point BLOOD_CC here; ./dev does.
+#
+# Blood compiles packages it downloads without inline assembly, but on Linux `ui` 0.0.22 uses some
+# to name its libraries. Without __ELF__ it leaves that out, and app/package.blood names them
+# instead. UI_LINUX_HAS_WGPU makes a missing wgpu-native an error, not a window that can't open.
+for cc in "${BONFIRE_CLANG:-}" clang-23 clang-22 clang-21 clang-20 clang-19 clang; do
+    [ -n "$cc" ] && command -v "$cc" >/dev/null 2>&1 && exec "$cc" -U__ELF__ -DUI_LINUX_HAS_WGPU=1 "$@"
+done
+echo "Bonfire needs Clang 19 or newer." >&2
+exit 1

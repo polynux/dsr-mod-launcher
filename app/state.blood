@@ -1,0 +1,568 @@
+/// What the window shows, and everything a click can do to it.
+namespace bonfire
+
+pub const NEXUS_URL: str = "https://www.nexusmods.com/darksoulsremastered/mods/766?tab=files"
+
+@derive(Eq, Show)
+pub struct Running { pub pid: u32, pub log: str }
+
+@derive(Eq, Show)
+pub struct Exit { pub code: Option<u8>, pub log: str }
+
+/// Places that report how the last action there went.
+@derive(Copy, Eq, Show)
+pub enum Spot { Mods, Setup, Engine, EngineConfig, Command }
+
+@derive(Eq, Show)
+pub struct Message { pub spot: Spot, pub text: str, pub failed: bool }
+
+/// Every on/off setting.
+@derive(Copy, Eq, Show)
+pub enum Flag { SteamIntegration, UseModEngine, OverwriteEngine, UseGamescope, GrabMouse, GrabKeyboard }
+
+/// What a file dialog's answer is for.
+@derive(Copy, Eq, Show)
+pub enum PickFor { Field(Field), Mod, Engine }
+
+pub enum Msg {
+    Launch
+    GoTo(Fix)
+    OpenLog
+    OpenMods
+    OpenGame
+    OpenLogs
+    OpenNexus
+    Refresh
+    Detect
+    ToggleMod(str)
+    ToggleDll { path: str, active: bool }
+    ToggleRow(Row)
+    Flip(Flag)
+    Runtime(core.settings.RuntimeKind)
+    Target(core.settings.LaunchTarget)
+    Screen(core.settings.GamescopeScreen)
+    Typed { field: Field, change: ui.FieldChange }
+    Browse(PickFor)
+    ToggleMenu
+    /// Move the keyboard to another install in the open list.
+    MenuTo(u64)
+    ChooseRuntime(str)
+    WriteConfig
+    CopyCommand
+    CopySteam
+    Close
+    /// Look whether slow work or the game has ended.
+    Tick
+}
+
+/// Work outside the window. The state only asks for it; `main` does it, and tests can look.
+@derive(Eq)
+pub enum Work {
+    Launch
+    InstallMod { game: str, zip: str }
+    InstallEngine { game: str, zip: str, overwrite: bool }
+    /// `fill` when the answer may change settings, not only the list of installs.
+    Detect { settings: core.settings.Settings, fill: bool }
+    Pick { what: PickFor, kind: Pick, start: str }
+    Open(str)
+    OpenUrl(str)
+    Copy { text: str, name: str }
+}
+
+/// How slow work ended.
+pub enum Done {
+    Mod { game: str, zip: str, result: Result<core.install.ModInstall, core.settings.Problem> }
+    Engine { game: str, result: Result<core.install.EngineInstall, core.settings.Problem> }
+    Found { found: core.detect.Detections, fill: bool }
+    Picked { what: PickFor, result: Result<Option<str>, core.settings.Problem> }
+}
+
+pub struct Bonfire {
+    pub settings: core.settings.Settings
+    /// What settings.json holds.
+    priv saved: core.settings.Settings
+    pub config_dir: str
+    pub mods: Vec<core.modengine.ModInfo> = []
+    pub dlls: core.modengine.DllMods = core.modengine.DllMods {}
+    pub validation: core.launch.Validation = core.launch.Validation {}
+    /// Detected Proton and Wine installs.
+    pub runtimes: Vec<core.detect.RuntimeInstall> = []
+    /// The list of detected installs is showing.
+    pub menu: bool = false
+    /// One editor per field, in the order of `FIELDS`.
+    pub edits: Vec<ui.TextField> = []
+    /// The Setup rows that are open.
+    pub open: Vec<Row> = []
+    /// Whether installing Mod Engine may replace its existing files.
+    pub overwrite_engine: bool = false
+    /// An install or a detection is under way.
+    pub busy: bool = false
+    /// A file dialog is showing.
+    pub picking: bool = false
+    pub running: Option<Running> = .None
+    pub last_exit: Option<Exit> = .None
+    /// Closing was put off because saving failed, and nothing was saved since.
+    priv close_warned: bool = false
+    /// Why the last launch or save failed.
+    pub error: Option<str> = .None
+    pub messages: Vec<Message> = []
+    pub work: Vec<Work> = []
+    /// A control that got the keyboard and may have to be scrolled to.
+    pub reveal: Option<ui.Id> = .None
+    /// The flame of the header, burning and not.
+    pub lit: ui.ImageId = ui.ImageId.none()
+    pub unlit: ui.ImageId = ui.ImageId.none()
+}
+
+/// Load the saved settings, or detect them on a first run.
+pub fn Bonfire.load(config_dir: str) -> Bonfire needs { std.sys.Env, std.sys.Fs } {
+    let loaded = core.settings.load(config_dir)
+    let settings = if loaded is .Found { settings } { settings.clone() } else { core.settings.Settings.fresh() }
+    if loaded is .Missing { core.detect.apply_defaults(mut settings) }
+    let b = Bonfire { saved: settings.clone(), settings, config_dir: config_dir.clone() }
+    // The logs folder exists up front so "Open logs folder" works before a launch.
+    let _ = try std.sys.Fs.make_dir_all(std.path.join(config_dir, "logs"))
+    if loaded is .Missing { let _ = b.save() }
+    if loaded is .Damaged { b.keep_damaged_settings() }
+    b.sync_edits()
+    b.refresh()
+    b
+}
+
+/// Set the unreadable settings.json aside, so the next save doesn't destroy it.
+priv fn Bonfire.keep_damaged_settings(mut b: Bonfire) needs { std.sys.Fs } {
+    let file = std.path.join(b.config_dir, "settings.json")
+    let n: u64 = 1
+    while core.settings.exists("$file.damaged-$n") { n += 1 }
+    let kept = "$file.damaged-$n"
+    b.error = .Some(try {
+        std.sys.Fs.rename(file, kept)?
+        "The settings file couldn't be read, so Bonfire started with the defaults. The old file is kept as $kept."
+    } catch {
+        std.sys.IoError { kind, .. } => "The settings file couldn't be read or set aside: ${kind.message()}"
+    })
+}
+
+/// Save what isn't saved yet before the window closes. When that fails, the window stays open
+/// once to say so; when it fails again, it closes.
+pub fn Bonfire.may_close(mut b: Bonfire) -> bool needs { std.sys.Fs } {
+    let done = b.is_saved() || b.save() || b.close_warned
+    b.close_warned = !done
+    done
+}
+
+/// Read the game folder again and check the settings.
+pub fn Bonfire.refresh(mut b: Bonfire) needs { std.sys.Env, std.sys.Fs } {
+    b.mods = core.modengine.scan_mods(b.settings.game_dir, b.settings.enabled_mods)
+    b.dlls = core.modengine.scan_dlls(b.settings.game_dir)
+    b.validation = core.launch.validate(b.settings)
+}
+
+pub fn Bonfire.save(mut b: Bonfire) -> bool needs { std.sys.Fs } {
+    try { core.settings.save(b.settings, b.config_dir)? } catch {
+        core.settings.Problem { text } => { b.error = .Some(text); return false }
+    }
+    b.error = .None
+    b.mark_saved()
+    b.close_warned = false
+    true
+}
+
+pub fn Bonfire.mark_saved(mut b: Bonfire) { b.saved = b.settings.clone() }
+
+pub fn Bonfire.is_saved(b: Bonfire) -> bool { b.saved == b.settings }
+
+/// After a change of settings: saved and checked at once.
+pub fn Bonfire.changed(mut b: Bonfire) needs { std.sys.Env, std.sys.Fs } {
+    let _ = b.save()
+    b.refresh()
+}
+
+// Text fields
+
+/// Fill the text fields from the settings.
+pub fn Bonfire.sync_edits(mut b: Bonfire) { b.edits = [editor(info.field.read(b.settings)) for info in FIELDS] }
+
+priv fn editor(text: str) -> ui.TextField {
+    let f = ui.TextField {}
+    f.set(text)
+    f
+}
+
+pub fn Bonfire.set_field(mut b: Bonfire, field: Field, value: str) {
+    field.write(mut b.settings, value)
+    b.edits[field.index()].set(value)
+}
+
+priv fn Bonfire.typed(mut b: Bonfire, field: Field, move change: ui.FieldChange) needs { std.sys.Env, std.sys.Fs } {
+    let at = field.index()
+    let number = field.info().number
+    if number && !change.text.is_empty() {
+        let digits = ""
+        for c in change.text.chars() { if c >= '0' && c <= '9' { std.text.push_char(mut digits, c) } }
+        // A refused letter leaves the text and the cursor where they were.
+        if digits.is_empty() { return }
+        change.text = digits
+    }
+    let before = b.edits[at].clone()
+    let _ = b.edits[at].apply_change(change)
+    if number && b.edits[at].value.len() > 5 { b.edits[at] = before.clone() }
+    if b.edits[at].value == before.value { return }
+    let value = b.edits[at].value.clone()
+    field.write(mut b.settings, value)
+    b.changed()
+}
+
+/// The detected installs of the kind in use.
+pub fn Bonfire.installs(b: Bonfire) -> Vec<core.detect.RuntimeInstall> {
+    [r.clone() for r in b.runtimes if r.kind == b.settings.runtime]
+}
+
+/// What to call the Proton or Wine in use; empty when none is chosen.
+pub fn Bonfire.runtime_name(b: Bonfire) -> str {
+    for r in b.runtimes { if r.kind == b.settings.runtime && r.path == b.settings.proton_path { return r.name.clone() } }
+    runtime_name(b.settings)
+}
+
+// Rows, problems and messages
+
+pub fn Bonfire.is_open(b: Bonfire, row: Row) -> bool { b.open.contains(row) }
+
+pub fn Bonfire.toggle_row(mut b: Bonfire, row: Row) {
+    if b.is_open(row) { b.open.retain { r => r != row } } else { b.open.push(row) }
+    if row == .Runtime { b.menu = false }
+}
+
+pub fn Bonfire.issues(b: Bonfire) -> Vec<Issue> {
+    let issues = [Issue.new(text, true, b.settings) for text in b.validation.errors]
+    for text in b.validation.warnings { issues.push(Issue.new(text, false, b.settings)) }
+    issues
+}
+
+pub fn Bonfire.message(b: Bonfire, spot: Spot) -> Option<Message> {
+    for m in b.messages { if m.spot == spot { return .Some(m.clone()) } }
+    .None
+}
+
+pub fn Bonfire.say(mut b: Bonfire, spot: Spot, text: str, failed: bool = false) {
+    b.messages.retain { m => m.spot != spot }
+    b.messages.push(Message { spot, text: text.clone(), failed })
+}
+
+pub fn Bonfire.has_game(b: Bonfire) -> bool { !b.settings.game_dir.is_empty() }
+
+pub fn Bonfire.can_launch(b: Bonfire) -> bool { b.running is .None && !b.busy && b.validation.errors.is_empty() }
+
+/// The Steam launch options that load Mod Engine.
+pub fn Bonfire.steam_options(b: Bonfire) -> str {
+    let overrides = b.validation.overrides.trim()
+    if overrides.is_empty() { "%command%" } else { "WINEDLLOVERRIDES=\"$overrides\" %command%" }
+}
+
+// Messages from the window
+
+pub fn update(mut b: Bonfire, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { std.sys.Env, std.sys.Fs } {
+    match move msg {
+        .Launch => b.launch()
+        .GoTo(fix) => {
+            if !b.is_open(fix.row()) { b.toggle_row(fix.row()) }
+            b.focus(control_id(fix), mut cmds)
+        }
+        .OpenLog => {
+            if b.running is .Some(game) { b.work.push(.Open(game.log.clone())) }
+            else if b.last_exit is .Some(exit) { b.work.push(.Open(exit.log.clone())) }
+        }
+        .OpenMods => {
+            let game = core.settings.expand_tilde(b.settings.game_dir)
+            let mods = std.path.join(game, core.modengine.MODS_DIR)
+            b.work.push(.Open(if core.settings.is_dir(mods) { mods } else { game }))
+        }
+        .OpenGame => b.work.push(.Open(core.settings.expand_tilde(b.settings.game_dir)))
+        .OpenLogs => b.work.push(.Open(std.path.join(b.config_dir, "logs")))
+        .OpenNexus => b.work.push(.OpenUrl(NEXUS_URL))
+        .Refresh => if b.save() { b.refresh(); b.say(.Mods, "Mod list refreshed.") }
+        .Detect => if !b.busy {
+            b.busy = true
+            b.say(.Setup, "Detecting…")
+            b.work.push(.Detect { settings: b.settings.clone(), fill: true })
+        }
+        .ToggleMod(path) => {
+            if b.settings.enabled_mods.contains(path) { b.settings.enabled_mods.retain { p => p != path } }
+            else { b.turn_on(path) }
+            b.changed()
+        }
+        .ToggleDll { path, active } => {
+            let name = core.settings.file_name(path)
+            let folder = if active { "dllMods/" } else { "InactiveDLLs/" }
+            try {
+                core.modengine.set_dll_active(b.settings.game_dir, path, active)?
+                b.say(.Mods, "$name moved to $folder.")
+            } catch {
+                core.settings.Problem { text } => b.say(.Mods, text, true)
+            }
+            b.refresh()
+        }
+        .ToggleRow(row) => b.toggle_row(row)
+        .Flip(flag) => b.flip(flag)
+        .Runtime(kind) => { b.settings.runtime = kind; b.menu = false; b.changed() }
+        .Target(target) => { b.settings.launch_target = target; b.changed() }
+        .Screen(screen) => { b.settings.gamescope_screen = screen; b.changed() }
+        .Typed { field, change } => b.typed(field, move change)
+        .Browse(what) => b.browse(what)
+        .ToggleMenu => {
+            b.menu = !b.menu && !b.installs().is_empty()
+            if b.menu { b.focus(option_id(b.current_install()), mut cmds) } else { cmds.focus(select_id()) }
+        }
+        .MenuTo(index) => b.focus(option_id(index), mut cmds)
+        .ChooseRuntime(path) => {
+            b.menu = false
+            b.set_field(.RuntimePath, path)
+            b.changed()
+            cmds.focus(select_id())
+        }
+        .WriteConfig => if b.save() {
+            try { b.say(.EngineConfig, "Wrote ${core.modengine.write_config(b.settings)?}") } catch {
+                core.settings.Problem { text } => b.say(.EngineConfig, text, true)
+            }
+        }
+        .CopyCommand => b.work.push(.Copy { text: b.validation.command.clone(), name: "Launch command" })
+        .CopySteam => b.work.push(.Copy { text: b.steam_options(), name: "Steam launch options" })
+        .Close => if b.may_close() { cmds.quit() }
+        .Tick => {}
+    }
+}
+
+priv fn Bonfire.focus(mut b: Bonfire, id: ui.Id, mut cmds: ui.Cmds<Msg>) {
+    cmds.focus(id)
+    b.reveal = .Some(id)
+}
+
+priv fn Bonfire.current_install(b: Bonfire) -> u64 {
+    b.installs().find_index({ r => r.path == b.settings.proton_path }) ?? 0
+}
+
+priv fn Bonfire.turn_on(mut b: Bonfire, path: str) {
+    if b.settings.enabled_mods.contains(path) { return }
+    b.settings.enabled_mods.push(path.clone())
+    b.settings.enabled_mods.sort()
+}
+
+pub fn Bonfire.flag(b: Bonfire, flag: Flag) -> bool {
+    match flag {
+        .SteamIntegration => b.settings.steam_integration
+        .UseModEngine => b.settings.use_mod_engine
+        .OverwriteEngine => b.overwrite_engine
+        .UseGamescope => b.settings.use_gamescope
+        .GrabMouse => b.settings.gamescope_grab_mouse
+        .GrabKeyboard => b.settings.gamescope_grab_keyboard
+    }
+}
+
+priv fn Bonfire.flip(mut b: Bonfire, flag: Flag) needs { std.sys.Env, std.sys.Fs } {
+    let on = !b.flag(flag)
+    match flag {
+        .SteamIntegration => b.settings.steam_integration = on
+        .UseModEngine => b.settings.use_mod_engine = on
+        // Asked anew each time, so it isn't a setting.
+        .OverwriteEngine => { b.overwrite_engine = on; return }
+        .UseGamescope => b.settings.use_gamescope = on
+        .GrabMouse => b.settings.gamescope_grab_mouse = on
+        .GrabKeyboard => b.settings.gamescope_grab_keyboard = on
+    }
+    b.changed()
+}
+
+/// Ask for a file. The dialog starts next to the current value, or in the game folder for its programs.
+priv fn Bonfire.browse(mut b: Bonfire, what: PickFor) needs { std.sys.Env, std.sys.Fs } {
+    if b.picking { return }
+    let kind: Pick = .Zip
+    let start = ""
+    if what is .Field(field) {
+        let .Some(pick) = field.info().pick else { return }
+        kind = pick
+        start = core.settings.expand_tilde(field.read(b.settings))
+        while !start.is_empty() && !core.settings.is_dir(start) { start = core.settings.parent(start) }
+        if !core.settings.is_absolute(start) || start == "/" {
+            start = if pick == .Exe { core.settings.expand_tilde(b.settings.game_dir) } else { "" }
+        }
+    }
+    b.picking = true
+    b.work.push(.Pick { what, kind, start })
+}
+
+// Launching
+
+pub fn Bonfire.launch(mut b: Bonfire) needs { std.sys.Env, std.sys.Fs } {
+    if !(b.running is .None) || b.busy || !b.save() { return }
+    b.refresh()
+    if !b.validation.errors.is_empty() { return }
+    if b.settings.use_mod_engine {
+        try { let _ = core.modengine.write_config(b.settings)? } catch {
+            core.settings.Problem { text } => { b.error = .Some(text); return }
+        }
+    }
+    b.last_exit = .None
+    b.work.push(.Launch)
+}
+
+pub fn Bonfire.started(mut b: Bonfire, result: Result<Running, core.settings.Problem>) needs { std.sys.Env, std.sys.Fs } {
+    match result {
+        .Ok(game) => b.running = .Some(game.clone())
+        .Err(e) => b.error = .Some(e.text.clone())
+    }
+    b.refresh()
+}
+
+pub fn Bonfire.exited(mut b: Bonfire, code: Option<u8>) {
+    if b.running is .Some(game) { b.last_exit = .Some(Exit { code, log: game.log.clone() }) }
+    b.running = .None
+}
+
+// Slow work that ended
+
+pub fn Bonfire.finish(mut b: Bonfire, move done: Done) needs { std.sys.Env, std.sys.Fs } {
+    match move done {
+        .Mod { game, zip, result } => {
+            b.busy = false
+            match result {
+                .Ok(got) => { let text = b.mod_installed(got, game); b.say(.Mods, text) }
+                .Err(e) => b.say(.Mods, "Couldn't install ${core.settings.file_name(zip)}: ${e.text}", true)
+            }
+        }
+        .Engine { game, result } => {
+            b.busy = false
+            match result {
+                .Ok(got) => { let text = b.engine_installed(got, game); b.say(.Engine, text) }
+                .Err(e) => b.say(.Engine, e.text, true)
+            }
+        }
+        .Found { found, fill } => {
+            if fill { b.busy = false; b.detected(found) }
+            // Detect installs may have been faster.
+            else if b.runtimes.is_empty() { b.runtimes = found.runtimes.clone() }
+        }
+        .Picked { what, result } => {
+            b.picking = false
+            match result {
+                .Ok(.None) => {}
+                .Ok(.Some(path)) => b.picked(what, path)
+                .Err(e) => {
+                    let text = "The file picker didn't open: ${e.text}"
+                    match what {
+                        .Field(_) => b.error = .Some(text)
+                        .Mod => b.say(.Mods, text, true)
+                        .Engine => b.say(.Engine, text, true)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn Bonfire.picked(mut b: Bonfire, what: PickFor, path: str) needs { std.sys.Env, std.sys.Fs } {
+    if what is .Field(field) {
+        // Kept relative when it sits in the game folder, so moving the game doesn't break it.
+        let game = "${core.settings.expand_tilde(b.settings.game_dir)}/"
+        let inside = field.info().pick == .Some(.Exe) && path.starts_with(game)
+        let shown: str = if inside { path[game.len()..].clone() } else { path.clone() }
+        b.set_field(field, shown)
+        b.changed()
+        return
+    }
+    if b.busy || !b.has_game() || !b.save() { return }
+    b.busy = true
+    let game = b.settings.game_dir.clone()
+    let name = core.settings.file_name(path)
+    if what is .Mod {
+        b.say(.Mods, "Installing $name…")
+        b.work.push(.InstallMod { game, zip: path.clone() })
+    } else {
+        b.say(.Engine, "Extracting $name…")
+        b.work.push(.InstallEngine { game, zip: path.clone(), overwrite: b.overwrite_engine })
+    }
+}
+
+/// For an install that ends after the game folder was changed: the files are in the old folder,
+/// so nothing may be turned on or written for the new one.
+priv fn moved_on(name: str, game: str) -> str {
+    "Installed $name into $game. The game folder has changed since, so it was not turned on."
+}
+
+pub fn Bonfire.mod_installed(mut b: Bonfire, got: core.install.ModInstall, game: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if b.settings.game_dir != game { return moved_on(got.name, game) }
+    if got.kind == .Folder { b.turn_on(got.path) }
+    b.changed()
+    let done = "Installed ${got.name} into ${got.path}/ (${size_label(got.files, got.bytes)})."
+    if !b.settings.use_mod_engine { return "$done Mod Engine is off, so it won't load." }
+    if got.kind == .Dll { return done }
+    "$done${b.rewrite_config()}"
+}
+
+pub fn Bonfire.engine_installed(mut b: Bonfire, got: core.install.EngineInstall, game: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if b.settings.game_dir != game { return moved_on("Mod Engine", game) }
+    b.settings.use_mod_engine = true
+    b.changed()
+    let missing = if got.dinput8_present { "" } else { " The archive did not contain dinput8.dll, so Mod Engine will not load." }
+    // Bonfire owns modengine.toml: written again, it lists the mods/ folders.
+    "Installed ${size_label(got.files, got.bytes)}.$missing${b.rewrite_config()}"
+}
+
+/// Write modengine.toml; when that fails, a sentence that says so.
+priv fn Bonfire.rewrite_config(b: Bonfire) -> str needs { std.sys.Env, std.sys.Fs } {
+    try { let _ = core.modengine.write_config(b.settings)?; "" } catch {
+        core.settings.Problem { text } => " The Mod Engine config was not written: $text"
+    }
+}
+
+/// Fill in what is missing or broken; never replace a value that works.
+pub fn Bonfire.detected(mut b: Bonfire, found: core.detect.Detections) needs { std.sys.Env, std.sys.Fs } {
+    let filled: Vec<str> = []
+    if !b.validation.game_dir_exists && !found.game_dirs.is_empty() {
+        b.set_field(.GameDir, found.game_dirs[0])
+        filled.push("game folder")
+    }
+    if b.settings.proton_path.is_empty() && core.detect.best_runtime(found.runtimes) is .Some(best) {
+        b.settings.runtime = best.kind
+        b.set_field(.RuntimePath, best.path)
+        filled.push("runtime")
+    }
+    if b.settings.compat_data.is_empty() { b.set_field(.CompatData, found.compat_data); filled.push("Proton prefix") }
+    if b.settings.steam_root.is_empty() && !found.steam_roots.is_empty() {
+        b.set_field(.SteamRoot, found.steam_roots[0])
+        filled.push("Steam folder")
+    }
+    if b.settings.prefix().is_empty() { b.set_field(.WinePrefix, found.wine_prefix); filled.push("Wine prefix") }
+    let current = b.settings.gamescope_path.clone()
+    let replace = current.is_empty() || current == "gamescope" || (b.settings.use_gamescope && !b.validation.gamescope_available)
+    if replace && found.gamescope is .Some(path) && path != current {
+        b.set_field(.GamescopePath, path)
+        filled.push("gamescope")
+    }
+    if b.settings.steam_root.is_empty() && b.settings.steam_integration {
+        b.settings.steam_integration = false
+        filled.push("Steam integration off")
+    }
+    let games = found.game_dirs.len()
+    let report = if games == 0 { "No Steam install of the game found. Set the game folder by hand." }
+        else { "Found ${plural(games, "game install")} and ${plural(found.runtimes.len(), "runtime")}." }
+    if !filled.is_empty() { report.push(" Filled in: ${std.text.join(filled, ", ")}.") }
+    b.runtimes = found.runtimes.clone()
+    b.changed()
+    b.say(.Setup, report)
+}
+
+pub fn plural(count: u64, one: str) -> str { if count == 1 { "1 $one" } else { "$count ${one}s" } }
+
+priv fn size_label(files: u64, bytes: u64) -> str {
+    let size = if bytes < 1024 { "$bytes B" }
+        else if bytes < 1_048_576 { "${tenths(bytes, 1024)} KiB" }
+        else if bytes < 1_073_741_824 { "${tenths(bytes, 1_048_576)} MiB" }
+        else { "${tenths(bytes, 1_073_741_824)} GiB" }
+    "${plural(files, "file")}, $size"
+}
+
+/// `n / unit`, rounded to one decimal.
+priv fn tenths(n: u64, unit: u64) -> str {
+    let t = (n * 10 + unit / 2) / unit
+    "${t / 10}.${t % 10}"
+}

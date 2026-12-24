@@ -1,0 +1,211 @@
+/// The settings that are typed in, and which control fixes which problem.
+namespace bonfire
+
+/// The Setup rows, in order.
+@derive(Copy, Eq, Show)
+pub enum Row { Game, Runtime, ModEngine, Display, Command }
+
+pub const ROWS: [Row; 5] = [.Game, .Runtime, .ModEngine, .Display, .Command]
+
+pub fn Row.name(r: Row) -> str {
+    match r {
+        .Game => "Game"
+        .Runtime => "Runtime"
+        .ModEngine => "Mod Engine"
+        .Display => "Display"
+        .Command => "Command"
+    }
+}
+
+/// What a Browse button lets you choose.
+@derive(Copy, Eq, Show)
+pub enum Pick {
+    Folder
+    File
+    /// A Windows program, kept relative when it sits in the game folder.
+    Exe
+    Zip
+}
+
+@derive(Copy, Eq, Show)
+pub enum Field {
+    GameDir, GameExe, RuntimePath, CompatData, WinePrefix, SteamRoot, SteamAppId, EngineConfig
+    GamescopePath, OutputWidth, OutputHeight, GameWidth, GameHeight, FrameCap, GamescopeArgs
+    LoaderExe, Args, DllOverrides
+}
+
+/// Everything about a field but its value.
+@derive(Copy)
+pub struct FieldInfo { field: Field, row: Row, pick: Option<Pick> = .None, number: bool = false }
+
+pub const FIELDS: [FieldInfo; 18] = [
+    FieldInfo { field: .GameDir, row: .Game, pick: .Some(.Folder) },
+    FieldInfo { field: .GameExe, row: .Game, pick: .Some(.Exe) },
+    FieldInfo { field: .RuntimePath, row: .Runtime, pick: .Some(.File) },
+    FieldInfo { field: .CompatData, row: .Runtime, pick: .Some(.Folder) },
+    FieldInfo { field: .WinePrefix, row: .Runtime, pick: .Some(.Folder) },
+    FieldInfo { field: .SteamRoot, row: .Runtime, pick: .Some(.Folder) },
+    FieldInfo { field: .SteamAppId, row: .Runtime },
+    FieldInfo { field: .EngineConfig, row: .ModEngine },
+    FieldInfo { field: .GamescopePath, row: .Display, pick: .Some(.File) },
+    FieldInfo { field: .OutputWidth, row: .Display, number: true },
+    FieldInfo { field: .OutputHeight, row: .Display, number: true },
+    FieldInfo { field: .GameWidth, row: .Display, number: true },
+    FieldInfo { field: .GameHeight, row: .Display, number: true },
+    FieldInfo { field: .FrameCap, row: .Display, number: true },
+    FieldInfo { field: .GamescopeArgs, row: .Display },
+    FieldInfo { field: .LoaderExe, row: .Command, pick: .Some(.Exe) },
+    FieldInfo { field: .Args, row: .Command },
+    FieldInfo { field: .DllOverrides, row: .Command },
+]
+
+/// The place of a field in `FIELDS`, and of its editor in the state.
+pub fn Field.index(f: Field) -> u64 {
+    for i in 0..FIELDS.len() { if FIELDS[i].field == f { return i } }
+    0
+}
+
+pub fn Field.info(f: Field) -> FieldInfo { FIELDS[f.index()] }
+
+pub fn Field.key(f: Field) -> str {
+    match f {
+        .GameDir => "game-dir"
+        .GameExe => "game-exe"
+        .RuntimePath => "runtime-path"
+        .CompatData => "compat-data"
+        .WinePrefix => "wine-prefix"
+        .SteamRoot => "steam-root"
+        .SteamAppId => "steam-app-id"
+        .EngineConfig => "engine-config"
+        .GamescopePath => "gamescope-path"
+        .OutputWidth => "output-width"
+        .OutputHeight => "output-height"
+        .GameWidth => "game-width"
+        .GameHeight => "game-height"
+        .FrameCap => "frame-cap"
+        .GamescopeArgs => "gamescope-args"
+        .LoaderExe => "loader-exe"
+        .Args => "args"
+        .DllOverrides => "dll-overrides"
+    }
+}
+
+pub fn Field.read(f: Field, s: core.settings.Settings) -> str {
+    match f {
+        .GameDir => s.game_dir.clone()
+        .GameExe => s.game_exe.clone()
+        .RuntimePath => s.proton_path.clone()
+        .CompatData => s.compat_data.clone()
+        .WinePrefix => s.prefix()
+        .SteamRoot => s.steam_root.clone()
+        .SteamAppId => s.steam_app_id.clone()
+        .EngineConfig => s.modengine_config.clone()
+        .GamescopePath => s.gamescope_path.clone()
+        .OutputWidth => number_text(s.gamescope_output_width)
+        .OutputHeight => number_text(s.gamescope_output_height)
+        .GameWidth => number_text(s.gamescope_game_width)
+        .GameHeight => number_text(s.gamescope_game_height)
+        .FrameCap => number_text(s.gamescope_fps)
+        .GamescopeArgs => s.gamescope_extra_args.clone()
+        .LoaderExe => s.bootstrap_exe.clone()
+        .Args => s.args.clone()
+        .DllOverrides => s.dll_overrides.clone()
+    }
+}
+
+/// 0 means "not set" and shows as an empty field.
+priv fn number_text(n: u32) -> str { if n == 0 { "" } else { "$n" } }
+
+pub fn Field.write(f: Field, mut s: core.settings.Settings, value: str) {
+    let text = value.trim()
+    let number = (std.num.parse_u64(text) ?? 0).to_u32()
+    match f {
+        .GameDir => s.game_dir = text
+        .GameExe => s.game_exe = text
+        .RuntimePath => s.proton_path = text
+        .CompatData => s.compat_data = text
+        .WinePrefix => s.wine_prefix = .Some(text)
+        .SteamRoot => s.steam_root = text
+        .SteamAppId => s.steam_app_id = text
+        .EngineConfig => s.modengine_config = text
+        .GamescopePath => s.gamescope_path = text
+        .OutputWidth => s.gamescope_output_width = number
+        .OutputHeight => s.gamescope_output_height = number
+        .GameWidth => s.gamescope_game_width = number
+        .GameHeight => s.gamescope_game_height = number
+        .FrameCap => s.gamescope_fps = number
+        .GamescopeArgs => s.gamescope_extra_args = text
+        .LoaderExe => s.bootstrap_exe = text
+        .Args => s.args = text
+        .DllOverrides => s.dll_overrides = text
+    }
+}
+
+/// The control that solves a problem.
+@derive(Copy, Eq, Show)
+pub enum Fix { Field(Field), InstallEngine }
+
+pub fn Fix.row(f: Fix) -> Row {
+    match f {
+        .Field(field) => field.info().row
+        .InstallEngine => .ModEngine
+    }
+}
+
+pub fn Fix.key(f: Fix) -> str {
+    match f {
+        .Field(field) => field.key()
+        .InstallEngine => "install-engine"
+    }
+}
+
+@derive(Eq, Show)
+pub struct Issue {
+    pub text: str
+    /// The game can't be launched until this is fixed.
+    pub blocking: bool
+    /// The control that fixes it, and what its button says.
+    pub fix: Option<(Fix, str)>
+}
+
+pub fn Issue.new(message: str, blocking: bool, s: core.settings.Settings) -> Issue {
+    Issue { text: message.replace("`", ""), blocking, fix: fix_for(message, s) }
+}
+
+pub fn Issue.is_for(i: Issue, target: Fix) -> bool { i.fix is .Some(pair) && pair.0 == target }
+
+pub fn Issue.row(i: Issue) -> Option<Row> { if i.fix is .Some(pair) { .Some(pair.0.row()) } else { .None } }
+
+/// Match a backend message to the control that fixes it. The path after ": " is left out, so a
+/// folder name can't pick the control. The first words that match win.
+priv fn fix_for(message: str, s: core.settings.Settings) -> Option<(Fix, str)> {
+    let text = std.text.lower(message.split(": /")[0].split(": ~")[0])
+    let program: Fix = if s.launch_target == .Game { .Field(.GameExe) } else { .Field(.LoaderExe) }
+    let fixes: Vec<(str, Fix, str)> = [
+        ("dinput8.dll", .InstallEngine, "Install Mod Engine"),
+        ("mod engine config", .Field(.EngineConfig), "Fix the config file path"),
+        ("compat-data", .Field(.CompatData), "Choose the Proton prefix folder"),
+        ("proton prefix", .Field(.CompatData), "Show the Proton prefix"),
+        ("proton install", .Field(.RuntimePath), "Choose a Proton install"),
+        ("wine binary", .Field(.RuntimePath), "Choose a Wine binary"),
+        ("gamescope binary", .Field(.GamescopePath), "Choose the gamescope binary"),
+        ("output resolution", .Field(.OutputWidth), "Fix the gamescope output size"),
+        ("game resolution", .Field(.GameWidth), "Fix the gamescope game size"),
+        ("frame rate", .Field(.FrameCap), "Fix the frame cap"),
+        ("extra gamescope", .Field(.GamescopeArgs), "Fix the extra gamescope arguments"),
+        ("parse arguments", .Field(.Args), "Fix the arguments"),
+        ("%command%", .Field(.Args), "Fix the arguments"),
+        ("steam root", .Field(.SteamRoot), "Choose the Steam folder"),
+        ("launch target", program, "Choose the executable"),
+        ("executable to launch", program, "Choose the executable"),
+        ("game folder", .Field(.GameDir), "Choose the game folder"),
+    ]
+    for f in fixes { if text.contains(f.0) { return .Some((f.1, f.2.clone())) } }
+    .None
+}
+
+/// "GE-Proton9-20" for ".../GE-Proton9-20/proton", "wine" for "/usr/bin/wine".
+pub fn runtime_name(s: core.settings.Settings) -> str {
+    let name = core.settings.file_name(s.proton_path)
+    if s.runtime == .Proton && name == "proton" { core.settings.file_name(core.settings.parent(s.proton_path)) } else { name }
+}

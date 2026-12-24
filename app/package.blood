@@ -4,9 +4,18 @@ Package {
     version: "0.3.0"
     entry: "bonfire.main"
     deps: [
-        Dep { name: "core", caps: [.Clock, .Env, .Fs, .Process] }
+        Dep { name: "core", caps: [.Clock, .Env, .Fs, .Net, .Process] }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+        Dep { name: "image", source: .Blood }
     ]
+    // What `ui` draws and opens its window with. See tools/cc.
+    ffi: Ffi {
+        symbols: []
+        linux: Link {
+            libs: ["wgpu_native", "wayland-client", "xkbcommon", "xcb", "xcb-randr", "harfbuzz", "fontconfig", "freetype"]
+            ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
+        }
+    }
     test_deps: [Dep { name: "zip", source: .Blood }]
 }
